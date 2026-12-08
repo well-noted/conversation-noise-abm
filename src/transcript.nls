@@ -1,0 +1,428 @@
+;; transcript.nls: the transcript mode of the conversation-noise model (design note, A9).
+;; Reads a real conversation from a CSV, turns it into the same turn-to-turn series as the
+;; simulated speakers, and hands it to the same measure (dfa.nls).
+;;
+;; THE TRANSCRIPT: a CSV with a header row and columns `speaker,text`, or `turn,speaker,text`.
+;; One row per turn, in order. A turn with no word in its text is skipped and counted.
+;;
+;; THE DISTANCE between two turns comes from one reporter, `turn-distance`, which chooses by
+;; `distance-from`:
+;;   "word overlap": word-count vectors (ASCII letters and the apostrophe make words; letters
+;;     are lowercased; no stop words); distance = 1 - dot / sqrt (n1 * n2). Every sum is of whole
+;;     numbers, so it is exact.
+;;   "my embeddings": the user's vectors, one CSV row per transcript turn (skipped turns
+;;     included), columns `turn,v1,...,vn`; the same cosine distance, by in-order running totals.
+;; ROOM FOR MORE: an embedding from somewhere else (for example a language-model bridge) can fill
+;; `kept-vectors` the way `load-embeddings` does, or add a branch to `turn-distance`; nothing
+;; else needs to change.
+;;
+;; Nothing here draws random numbers, except the drawing, which runs inside with-local-randomness.
+;; The drawing places each turn on a meaning map made from the word counts (`place-transcript`);
+;; the measure never reads those places.
+
+to setup-transcript
+  load-transcript
+  if transcript-problem != "" [
+    user-message transcript-problem
+    stop
+  ]
+  set series []
+  set turn-no 0
+  set alpha 0 set alpha-short 0 set alpha-long 0 set shuffle-score 0
+  set null-alphas []
+  set fluct []
+  with-local-randomness [
+    ask speaker-a [ set label first speaker-names set own-steps own-series 0 ]
+    ask speaker-b [
+      set label ifelse-value length speaker-names > 1 [ item 1 speaker-names ] [ "" ]
+      set own-steps own-series 1
+    ]
+  ]
+  ;; the meaning map and its camera are worked out once here (no random numbers), so the 3D view can
+  ;; read the places before anything is drawn
+  place-transcript
+  fit-transcript-camera
+  reset-ticks
+  if animate? [ draw-transcript ]
+end
+
+;; loads the transcript (and embeddings) into the globals below; sets `transcript-problem` to a
+;; plain message, or to "" when all is well
+to load-transcript
+  set transcript-problem ""
+  set turn-px 0   ;; the meaning map is made again from the new transcript when it is drawn
+  set speaker-names []
+  set kept-speakers []
+  set kept-words []
+  set kept-vectors []
+  set kept-rows []
+  set kept-texts []
+  set skipped-turns 0
+  set transcript-turns 0
+  set pending []
+  if not file-exists? transcript-file [
+    set transcript-problem (word "Can't find the transcript file \"" transcript-file "\". Type its path in transcript-file, or use the choose-a-file button.")
+    stop
+  ]
+  let rows csv:from-file transcript-file
+  if length rows < 2 [
+    set transcript-problem "The transcript has no rows after its header."
+    stop
+  ]
+  let header map [ h -> lower-text (word h) ] first rows
+  let sc 0
+  let tc 1
+  ifelse length header >= 3 and sublist header 0 3 = ["turn" "speaker" "text"] [ set sc 1 set tc 2 ] [
+    if not (length header >= 2 and sublist header 0 2 = ["speaker" "text"]) [
+      set transcript-problem (word "The transcript's header row must be speaker,text or turn,speaker,text. It is: " first rows)
+      stop
+    ]
+  ]
+  let t 0
+  foreach but-first rows [ r ->
+    ifelse length r <= tc [
+      set skipped-turns skipped-turns + 1   ;; a row with no text cell: no words
+    ] [
+      let v word-vector (word item tc r)
+      ifelse empty? item 0 v [
+        set skipped-turns skipped-turns + 1
+      ] [
+        let spk (word item sc r)
+        if not member? spk speaker-names [ set speaker-names lput spk speaker-names ]
+        set kept-speakers lput (position spk speaker-names) kept-speakers
+        set kept-words lput v kept-words
+        set kept-rows lput t kept-rows
+        set kept-texts lput (word item tc r) kept-texts
+      ]
+    ]
+    set t t + 1
+  ]
+  set transcript-turns t
+  if length kept-rows < 17 [
+    set transcript-problem (word "The transcript has " length kept-rows " turns with words; the measure needs at least 17.")
+    stop
+  ]
+  if distance-from = "my embeddings" [
+    load-embeddings
+    if transcript-problem != "" [ stop ]
+  ]
+  let i 1
+  while [i < length kept-rows] [
+    set pending lput (turn-distance (i - 1) i) pending
+    set i i + 1
+  ]
+end
+
+to load-embeddings
+  if not file-exists? embeddings-file [
+    set transcript-problem (word "Can't find the embeddings file \"" embeddings-file "\".")
+    stop
+  ]
+  let rows but-first csv:from-file embeddings-file
+  if length rows != transcript-turns [
+    set transcript-problem (word "The embeddings file has " length rows " rows after its header, but the transcript has "
+      transcript-turns " turns. They must match: one row per turn, in the same order.")
+    stop
+  ]
+  let width length first rows
+  let vectors []
+  let t 0
+  foreach rows [ r ->
+    if transcript-problem = "" [
+      ifelse length r != width or width < 2 or not reduce and (map is-number? but-first r) [
+        set transcript-problem (word "Row " (t + 2) " of the embeddings file is not like the others: each row needs the turn and then the same count of numbers.")
+      ] [
+        set vectors lput but-first r vectors
+      ]
+    ]
+    set t t + 1
+  ]
+  if transcript-problem != "" [ stop ]
+  set kept-vectors map [ k -> item k vectors ] kept-rows
+  foreach kept-vectors [ v ->
+    if transcript-problem = "" and vector-norm2 v = 0 [
+      set transcript-problem "A turn's embedding is all zeros, so its cosine distance is not defined."
+    ]
+  ]
+end
+
+;; for tests: load and report the problem message ("" when none), without a dialog
+to-report transcript-check
+  load-transcript
+  report transcript-problem
+end
+
+;; the distance between kept turns i and j
+to-report turn-distance [i j]
+  if distance-from = "my embeddings" [ report vector-distance item i kept-vectors item j kept-vectors ]
+  report overlap-distance item i kept-words item j kept-words
+end
+
+;; each speaker's own series: the distance from each of its turns to its own previous turn
+to-report own-series [s]
+  let out []
+  let prev -1
+  let k 0
+  foreach kept-speakers [ spk ->
+    if spk = s [
+      if prev >= 0 [ set out lput (turn-distance prev k) out ]
+      set prev k
+    ]
+    set k k + 1
+  ]
+  report out
+end
+
+;; ---- words ----
+
+to-report lower-text [s]
+  let up "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  let lo "abcdefghijklmnopqrstuvwxyz"
+  let out ""
+  let i 0
+  repeat length s [
+    let c item i s
+    let k position c up
+    set out (word out ifelse-value k = false [ c ] [ item k lo ])
+    set i i + 1
+  ]
+  report out
+end
+
+;; the words of a text: runs of ASCII letters and apostrophes (' or the right single quote),
+;; lowercased; everything else separates words
+to-report words-of [s]
+  let up "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  let lo "abcdefghijklmnopqrstuvwxyz"
+  let out []
+  let w ""
+  let i 0
+  repeat length s [
+    let c item i s
+    let k position c up
+    ifelse k != false [ set w (word w item k lo) ] [
+      ifelse position c lo != false [ set w (word w c) ] [
+        ifelse c = "'" or c = "’" [ set w (word w "'") ] [
+          if w != "" [ set out lput w out ]
+          set w ""
+        ]
+      ]
+    ]
+    set i i + 1
+  ]
+  if w != "" [ set out lput w out ]
+  report out
+end
+
+;; (list distinct-words counts), words in order of first appearance
+to-report word-vector [s]
+  let ws []
+  let cs []
+  foreach words-of s [ w ->
+    let k position w ws
+    ifelse k = false [
+      set ws lput w ws
+      set cs lput 1 cs
+    ] [
+      set cs replace-item k cs (item k cs + 1)
+    ]
+  ]
+  report list ws cs
+end
+
+to-report overlap-distance [a b]
+  let words-a item 0 a
+  let counts-a item 1 a
+  let words-b item 0 b
+  let counts-b item 1 b
+  let dot 0
+  let i 0
+  foreach words-a [ w ->
+    let k position w words-b
+    if k != false [ set dot dot + item i counts-a * item k counts-b ]
+    set i i + 1
+  ]
+  report 1 - dot / sqrt (vector-norm2 counts-a * vector-norm2 counts-b)
+end
+
+to-report vector-norm2 [v]
+  let total 0
+  foreach v [ x -> set total total + x * x ]
+  report total
+end
+
+to-report vector-distance [u v]
+  let dot 0
+  (foreach u v [ [x y] -> set dot dot + x * y ])
+  report 1 - dot / sqrt (vector-norm2 u * vector-norm2 v)
+end
+
+;; ---- drawing (changes no result) ----
+
+;; THE MEANING MAP of a transcript: a flattened picture of the word counts, worked out once.
+;; Vocabulary: the 60 words found in the most turns (ties: alphabetical); the cap keeps the work
+;; small. Each turn: its counts of those words over its own length (as in the gap), minus the
+;; mean turn. Axes: the top three principal axes of those vectors, by power iteration from a
+;; fixed start, so the same transcript always gives the same map. `turn-px` `turn-py` hold the
+;; map's two axes per kept turn and `turn-pz` a third, for a 3D view; `map-share2` `map-share3`
+;; are the shares of the word-count spread the first two and three axes keep. Close bubbles share
+;; words; the ruler's number is the measured gap (`turn-distance`), never the map distance.
+;; Plain list math, no random numbers; nothing in the measure reads these globals.
+to place-transcript
+  let n length kept-words
+  ;; how many turns each word is found in: sort every turn's distinct words, count the runs
+  let all-words sort reduce sentence map [ v -> item 0 v ] kept-words
+  let wds []
+  let dfs []
+  foreach all-words [ w ->
+    ifelse not empty? wds and last wds = w [ set dfs replace-item (length dfs - 1) dfs (last dfs + 1) ] [
+      set wds lput w wds
+      set dfs lput 1 dfs
+    ]
+  ]
+  let pairs sort-by [ [a b] -> item 1 a > item 1 b or (item 1 a = item 1 b and item 0 a < item 0 b) ] (map list wds dfs)
+  let vocab map first sublist pairs 0 min (list 60 length pairs)
+  let nv length vocab
+  ;; one row per turn: counts over the turn's length, then minus the mean row
+  let rows map [ v -> map-row v vocab ] kept-words
+  let mean-row n-values nv [ j -> (sum map [ r -> item j r ] rows) / n ]
+  set rows map [ r -> (map [ [p q] -> p - q ] r mean-row) ] rows
+  let cov n-values nv [ a -> n-values nv [ b -> (sum map [ r -> item a r * item b r ] rows) / n ] ]
+  let total sum n-values nv [ a -> item a item a cov ]
+  let axes []
+  let lams []
+  repeat 3 [
+    let ev map-axis cov nv
+    let lam dot-of ev map [ row -> dot-of row ev ] cov
+    set axes lput ev axes
+    set lams lput lam lams
+    set cov (map [ [row ea] -> (map [ [c eb] -> c - lam * ea * eb ] row ev) ] cov ev)
+  ]
+  set turn-px map [ r -> dot-of r item 0 axes ] rows
+  set turn-py map [ r -> dot-of r item 1 axes ] rows
+  set turn-pz map [ r -> dot-of r item 2 axes ] rows
+  set map-share2 ifelse-value total > 0 [ (item 0 lams + item 1 lams) / total ] [ 0 ]
+  set map-share3 ifelse-value total > 0 [ (sum lams) / total ] [ 0 ]
+end
+
+to-report map-row [v vocab]
+  let len sqrt vector-norm2 item 1 v
+  report map [ w -> ifelse-value member? w item 0 v [ item (position w item 0 v) item 1 v / len ] [ 0 ] ] vocab
+end
+
+;; the top axis of a covariance matrix: 300 steps of power iteration from (1, 2, ..., nv), then the
+;; sign that makes its largest entry positive
+to-report map-axis [cov nv]
+  let v n-values nv [ j -> j + 1 ]
+  let s sqrt vector-norm2 v
+  set v map [ x -> x / s ] v
+  repeat 300 [
+    let u map [ row -> dot-of row v ] cov
+    set s sqrt vector-norm2 u
+    if s > 0 [ set v map [ x -> x / s ] u ]
+  ]
+  let big first sort-by [ [a b] -> abs a > abs b ] v
+  report ifelse-value big < 0 [ map [ x -> (- x) ] v ] [ v ]
+end
+
+;; the dot product of two lists of numbers
+to-report dot-of [u v]
+  report sum (map [ [p q] -> p * q ] u v)
+end
+
+;; the center of some kept turns on the map
+to-report map-center [ks]
+  report list (mean map [ k -> item k turn-px ] ks) (mean map [ k -> item k turn-py ] ks)
+end
+
+;; a fixed camera: every turn of the transcript fits, so the map never jumps (no random numbers)
+to fit-transcript-camera
+  set cam-x (min turn-px + max turn-px) / 2
+  set cam-y (min turn-py + max turn-py) / 2
+  set cam-scale max (list ((max turn-px - min turn-px) / 46) ((max turn-py - min turn-py) / 27) 0.000000001)
+end
+
+to draw-transcript
+  with-local-randomness [
+    if world-ready? != true [ setup-world ]
+    if not is-list? turn-px or length turn-px != length kept-words [
+      place-transcript
+      fit-transcript-camera
+    ]
+    ask speakers [ hide-turtle ]
+    ask rings [ hide-turtle ]
+    ask bubbles [ die ]
+    ask links [ die ]
+    if not any? labelers with [kind = "transcript"] [
+      make-label 51 15.7 (word "Places: a flattened picture of word counts (2 axes keep " round (100 * map-share2) "%).") [200 200 200] "transcript"
+      make-label 51 14.5 "Close bubbles share words. The ruler's number is the measured gap." [200 200 200] "transcript"
+    ]
+    let now turn-no                             ;; kept turns 0 .. now are on the map
+    ;; bubbles: the last 20 turns, oldest faintest, the newest named
+    let k max (list 0 (now - 19))
+    while [k <= now] [
+      let s item k kept-speakers
+      let x item k turn-px
+      let y item k turn-py
+      let a now - k + 1
+      create-bubbles 1 [
+        set shape "bubble"
+        set turn k + 1
+        set said-by item s speaker-names
+        set speaker-k s
+        set mx x
+        set my y
+        if k > 0 [
+          set after-k item (k - 1) kept-speakers
+          set after item after-k speaker-names
+          set gap turn-distance (k - 1) k
+        ]
+        set age a
+        show-on-map mx my
+        set color lput (round (255 * (1 - age / 24))) speaker-rgb speaker-k
+        set size ifelse-value age = 1 [ 4.5 ] [ 3.5 ]
+        set label ifelse-value age = 1 [ (word letter-or-name speaker-k ", turn " turn) ] [ "" ]
+        set label-color white
+      ]
+      set k k + 1
+    ]
+    ;; the topic: the center of the last 10 turns
+    let recent n-values (min (list 10 (now + 1))) [ j -> now - j ]
+    let c map-center recent
+    ask topic-marks [ show-on-map item 0 c item 1 c set label "topic: center of the last 10 turns" ]
+    ;; each speaker's interests: the center of that speaker's last 5 turns
+    if count voices != length speaker-names [
+      ask voices [ die ]
+      let j 0
+      repeat length speaker-names [
+        create-voices 1 [ set place j set shape "ring" set size 1.8 set color speaker-rgb j set label-color speaker-rgb j hide-turtle ]
+        set j j + 1
+      ]
+    ]
+    ask voices [
+      let own filter [ j -> item j kept-speakers = place ] n-values (now + 1) [ j -> now - j ]
+      ifelse empty? own [ hide-turtle ] [
+        let g map-center sublist own 0 min (list 5 length own)
+        show-on-map item 0 g item 1 g
+        set label (word letter-or-name place "'s recent turns")
+      ]
+    ]
+    ;; the ruler: from the newest turn to the turn before, labeled with the measured gap
+    if now > 0 [
+      let newest one-of bubbles with [age = 1]
+      let before one-of bubbles with [age = 2]
+      ask newest [ create-ruler-with before [
+        set color white set thickness 0.18
+        set label (word "gap " precision [gap] of myself 2 " (measured)") set label-color white
+      ] ]
+    ]
+    draw-strip
+    draw-color-bar
+  ]
+end
+
+;; a speaker's name from the transcript, cut to 18 characters
+to-report letter-or-name [k]
+  let s item k speaker-names
+  report ifelse-value length s > 18 [ (word substring s 0 17 "…") ] [ s ]
+end

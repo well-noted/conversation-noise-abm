@@ -1,0 +1,30 @@
+description = "Plato's Euthyphro as a transcript for the model's transcript mode: one row per speech of the dialogue between Socrates and Euthyphro, in order. An illustration of the analysis on a real (written) conversation, not a recorded one."
+source = "Plato, Euthyphro, translated by Benjamin Jowett. Project Gutenberg EBook #1642 (posted 2008-11-23; produced by Sue Asscher)."
+ebook = 1642
+url = "https://gutenberg.pglaf.org/1/6/4/1642/1642.txt"
+url_note = "PGLAF's mirror (the Project Gutenberg Literary Archive Foundation's own); www.gutenberg.org refused the download that day with a server-side 403."
+retrieved = "2026-11-15"
+format = "csv"
+license = "Public domain in the United States. The Project Gutenberg header, footer and license text are not included, and the file is not offered as a Project Gutenberg edition."
+made_by = "tools/make_sample.py from the downloaded plain text (not kept in the repository)."
+processing = "Kept only the dialogue, from 'PERSONS OF THE DIALOGUE' to the end of the text, before Gutenberg's footer. Dropped the cast list and scene line. A paragraph without a speaker tag joins the speech before it (2 such paragraphs). Line breaks inside a speech became single spaces. No other change to the words."
+error = "None introduced beyond the processing above. Jowett's paragraphing decides what a turn is."
+
+[sensitivity]
+class = "public"
+indigenous = false
+
+[[column]]
+name = "turn"
+type = "integer"
+description = "The speech's number in the dialogue, 1 to 232."
+
+[[column]]
+name = "speaker"
+type = "string"
+description = "Euthyphro or Socrates (116 speeches each)."
+
+[[column]]
+name = "text"
+type = "string"
+description = "What the speaker says, as one line."

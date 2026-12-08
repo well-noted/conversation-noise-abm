@@ -1,0 +1,42 @@
+# Data dictionary for sample-euthyphro.csv
+description = "One run of the model's transcript mode on `data/sample-euthyphro.csv` of the model folder (Plato's Euthyphro, Jowett's translation), word-overlap distance, 1000 shuffles."
+source = "Headless BehaviorSpace runs of conversation-noise.nlogox in NetLogo 7.0.4 (run 2026-11-15)."
+license = "GPL-3.0-or-later, same as the model (Copyright 2026 Thomas Tuoti)."
+error = "Simulated, so there is no measurement error: the numbers are what the model computed. The spread over seeds is the variation the experiment reports."
+
+[sensitivity]
+class = "public"
+indigenous = false
+
+[file]
+name = "sample-euthyphro.csv"
+what = "One run of the model's transcript mode on `data/sample-euthyphro.csv` of the model folder (Plato's Euthyphro, Jowett's translation), word-overlap distance, 1000 shuffles."
+made_by = "Copied unchanged from research/conversation-noise/runs/sample-euthyphro.csv"
+credit = "The transcript the run read is Plato, Euthyphro, translated by Benjamin Jowett (Project Gutenberg EBook #1642), public domain in the United States; see the model folder's data/sample-euthyphro.dictionary.toml. This table holds only the run's numbers."
+format = "NetLogo BehaviorSpace table, version 2.0: six header lines, then a quoted CSV table whose header row starts with [run number]. List-valued cells are written [a b c]."
+
+[columns]
+"[run number]" = "Run index within the experiment"
+"animate?" = "false: runs without drawing"
+"seed" = "Random seed (1 to 20 for experiments)"
+"fixed-seed?" = "true: the run used the seed in `seed`"
+"shuffles" = "Shuffled copies used for the shuffle score"
+"transcript-file" = "File the run read (path inside the model folder)"
+"embeddings-file" = "Empty: word-overlap distance used"
+"distance-from" = "How two turns are compared"
+"[step]" = "Steps run (the model runs its measure at setup)"
+"transcript-turns" = "Turns read from the file"
+"skipped-turns" = "Turns skipped (no words)"
+"speaker-names" = "Speakers in order of first speech"
+"length series" = "Number of distances in the series"
+"alpha" = "DFA slope alpha over box sizes 4 to N/4 (N = number of distances)"
+"alpha-short" = "DFA slope over box sizes 4 to 16 turns"
+"alpha-long" = "DFA slope over box sizes 16 turns and up (to N/4)"
+"shuffle-score" = "How many standard deviations the real alpha sits above the shuffled copies' alphas"
+"length own-series 0" = "Length of speaker A's own series"
+"dfa-summary own-series 0" = "[alpha, alpha-short, alpha-long] of speaker A's own series"
+"own-score speaker-a" = "Shuffle score of speaker A's own series (each of A's turns against A's previous turn)"
+"length own-series 1" = "Length of speaker B's own series"
+"dfa-summary own-series 1" = "[alpha, alpha-short, alpha-long] of speaker B's own series"
+"own-score speaker-b" = "Shuffle score of speaker B's own series"
+"probe" = "Three draws from the random generator at the end, used to compare engines exactly"

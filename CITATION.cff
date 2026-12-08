@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this model, please cite it as below."
+type: software
+title: "Conversation noise"
+version: "1.0.0"
+authors:
+  - family-names: "Tuoti"
+    given-names: "Thomas"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/well-noted/conversation-noise-abm"
+keywords:
+  - "conversation"
+  - "pink noise"
+  - "DFA"
+  - "agent-based model"
+  - "NetLogo"
+abstract: "Pink noise in conversation: turn-taking dynamics and detrended fluctuation analysis of a transcript."

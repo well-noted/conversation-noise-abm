@@ -1,0 +1,19 @@
+description = "An invented talk among three friends (Jun, Maya, and Theo) of 210 turns, wandering between a garden, a bike trip, a supper, and a street fair, and coming back to each. A second sample for the model's transcript mode, with three speakers."
+source = "Written for this model; made by tools/make_sample_three.py. No real conversation and no outside text."
+format = "csv"
+license = "GPL-3.0-or-later, same as the model (Copyright 2026 Thomas Tuoti)."
+error = "None: it is invented text. The turns are short and topical by design, so it shows the topic moving; it is not a measure of how real people talk."
+
+[sensitivity]
+class = "public"
+indigenous = false
+
+[[column]]
+name = "speaker"
+type = "string"
+description = "The friend who speaks the turn."
+
+[[column]]
+name = "text"
+type = "string"
+description = "What the speaker says, as one line."

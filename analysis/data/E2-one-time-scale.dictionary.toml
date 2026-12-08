@@ -1,0 +1,42 @@
+# Data dictionary for E2-one-time-scale.csv
+description = "Experiment E2: `align` and `topic-pull`, alone and together, at four strengths each (12 settings x 20 seeds)."
+source = "Headless BehaviorSpace runs of conversation-noise.nlogox in NetLogo 7.0.4 (run 2026-11-15)."
+license = "GPL-3.0-or-later, same as the model (Copyright 2026 Thomas Tuoti)."
+error = "Simulated, so there is no measurement error: the numbers are what the model computed. The spread over seeds is the variation the experiment reports."
+
+[sensitivity]
+class = "public"
+indigenous = false
+
+[file]
+name = "E2-one-time-scale.csv"
+what = "Experiment E2: `align` and `topic-pull`, alone and together, at four strengths each (12 settings x 20 seeds)."
+made_by = "Copied unchanged from research/conversation-noise/runs/E2-one-time-scale.csv"
+credit = "No outside data: every conversation is simulated by the model."
+format = "NetLogo BehaviorSpace table, version 2.0: six header lines, then a quoted CSV table whose header row starts with [run number]. List-valued cells are written [a b c]."
+
+[columns]
+"[run number]" = "Run index within the experiment"
+"fixed-seed?" = "true: the run used the seed in `seed`"
+"animate?" = "false: runs without drawing"
+"turns" = "Turns per conversation (512)"
+"shuffles" = "Shuffled copies used for the shuffle score"
+"noise" = "Turn noise (the model's `noise` setting)"
+"theme-size" = "Size of each speaker's themes (`theme-size`)"
+"scales" = "Number of time scales in the memory rule (`scales`)"
+"memory" = "Weight of the memory rule (`memory`)"
+"topic-mode" = "How the topic moves (`topic-mode`)"
+"mean-dwell" = "Mean turns between topic hops (20)"
+"tail" = "Tail exponent of the long-tailed waits (`tail`)"
+"jump-size" = "Size of a jump in the independent-jumps rule"
+"rule" = "Rule preset the run used"
+"seed" = "Random seed (1 to 20 for experiments)"
+"align" = "Strength of pull toward the previous turn (`align`)"
+"topic-pull" = "Strength of pull toward the topic (`topic-pull`)"
+"[step]" = "Steps run (the model runs its measure at setup)"
+"alpha" = "DFA slope alpha over box sizes 4 to N/4 (N = number of distances)"
+"alpha-short" = "DFA slope over box sizes 4 to 16 turns"
+"alpha-long" = "DFA slope over box sizes 16 turns and up (to N/4)"
+"shuffle-score" = "How many standard deviations the real alpha sits above the shuffled copies' alphas"
+"paired-measure" = "List [alpha, alpha-short, alpha-long, shuffle score] of the secondary measure (every second distance, each turn used once)"
+"probe" = "Three draws from the random generator at the end, used to compare engines exactly"

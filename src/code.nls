@@ -1,0 +1,961 @@
+;; Conversation noise: two speakers in a meaning space, and the color of the turn-to-turn series.
+;; Author: Thomas Tuoti. See the Info tab.
+;;
+;; THE HOOK: where the speaker goes next is decided in one reporter, `next-turn-position`, and
+;; nowhere else. Another rule (for example one that asks a language model) can replace that
+;; reporter and keep every measure, plot and test.
+;;
+;; TRANSCRIPT MODE (`source` = "transcript"): the turns come from a CSV file instead of the
+;; speakers; see transcript.nls. The simulated mode is unchanged by it.
+;;
+;; The model has no 3D landscape (no patch variables to raise). Its 3D view is "Meaning over time":
+;; one point per turn, x and y = the two meaning axes, z = the turn's number (time rises),
+;; the color = the speaker, and hovering a point shows who spoke, the
+;; text (transcript mode) and the measured gap. The reporters below (`view3d-x` ... `view3d-label`)
+;; only read what the run has already computed (no random numbers, no changes). NetLogo keeps
+;; these lines as comments. To drop the conversation view, delete the two lines below.
+; @view3d-points x=view3d-x y=view3d-y z=view3d-z group=view3d-group label=view3d-label open=time
+; @view3d-measure view3d-measure "the distance from the turn before"
+; Widget colors by meaning: blue = the conversation rule, violet = memory and noise, lime = the topic,
+; cyan = who speaks, orange = a real conversation from a file, gray = how the run is measured and shown.
+; @widget-color rule blue
+; @widget-color align blue
+; @widget-color topic-pull blue
+; @widget-color memory blue
+; @widget-color scales violet
+; @widget-color theme-size violet
+; @widget-color noise violet
+; @widget-color topic-mode lime
+; @widget-color mean-dwell lime
+; @widget-color tail lime
+; @widget-color jump-size lime
+; @widget-color n-speakers cyan
+; @widget-color turn-order cyan
+; @widget-color source orange
+; @widget-color transcript-file orange
+; @widget-color distance-from orange
+; @widget-color embeddings-file orange
+; @widget-color turns gray
+; @widget-color shuffles gray
+; @widget-color seed gray
+; @widget-color fixed-seed? gray
+; @widget-color known-color gray
+; @widget-color animate? gray
+
+extensions [ csv ]
+__includes [ "dfa.nls" "transcript.nls" ]
+
+breed [ speakers speaker ]
+;; drawing only (the world's three panels; see "drawing" below)
+breed [ bubbles bubble ]          ;; one speech bubble per recent turn, with that turn's numbers
+breed [ topic-marks topic-mark ]  ;; the topic pin
+breed [ rings ring ]              ;; each speaker's interest point (memory rule)
+breed [ markers marker ]          ;; alpha, alpha-short, alpha-long on the color bar
+breed [ labelers labeler ]        ;; text in the world, and the pen that draws the signal strip
+breed [ voices voice ]            ;; transcript mode: one interest ring per speaker found in the transcript
+undirected-link-breed [ rulers ruler ]    ;; the measured gap
+undirected-link-breed [ tethers tether ]  ;; a speaker to its interest point
+
+speakers-own [
+  mx my         ;; position in the meaning space (the speaker's last utterance)
+  hx hy         ;; themes: one value per time scale, x and y
+  own-steps     ;; this speaker's own step lengths, turn to its next turn
+  prev-x prev-y ;; where this speaker's turn before the last one was (for the bubbles' numbers)
+  spoke?        ;; has this speaker taken a turn yet
+]
+bubbles-own [
+  turn said-by mx my   ;; the turn's number, its speaker ("A", "B", ...), and its place in the meaning space
+  speaker-k            ;; its speaker's place in `speaker-list`, from 0
+  after after-k        ;; the speaker of the turn before ("A", "B", ...) and that speaker's place
+  gap                  ;; the measured distance: this turn to the turn before (the partner's)
+  to-topic             ;; distance to the topic
+  to-interest          ;; distance to the speaker's interest point G (= the topic when memory is 0)
+  step                 ;; distance from the speaker's own previous turn
+  pull-partner pull-topic pull-interest noise-step   ;; the length of each term of the rule
+  age
+]
+rings-own [ mx my owner ]
+markers-own [ name ]
+labelers-own [ kind ]
+voices-own [ place ]              ;; the speaker's place in `speaker-names`, from 0
+
+globals [
+  speaker-a speaker-b   ;; the first two speakers (in transcript mode: the transcript's first two, for `own-score`)
+  speaker-list          ;; every speaker, in speaking order: A, B, then C, D, ... (`n-speakers`)
+  current               ;; whose turn it is
+  previous              ;; who took the turn before: the measured gap and `align` refer to that turn
+  topic-x topic-y       ;; the shared topic
+  dwell-left            ;; turns until the topic hops
+  phis gains            ;; per time scale: phi_k and theme-size * sqrt (1 - phi_k ^ 2)
+  series                ;; the measured series: distance from each turn to the turn before
+  turn-log              ;; per turn: (list speaker x y topic-x topic-y), speaker 0 = A, 1 = B
+  turn-no
+  seed-used
+  ;; the measure
+  alpha alpha-short alpha-long
+  shuffle-score null-alphas
+  fluct                 ;; [n F(n)] pairs of the last measure
+  ;; drawing
+  cam-x cam-y cam-scale  ;; the map's center and its scale (units of meaning per patch)
+  strip-top              ;; the signal strip's top value
+  world-ready?           ;; the panels are painted
+  drawer                 ;; the turtle whose pen draws the signal strip
+  turn-px turn-py turn-pz ;; transcript mode: each kept turn's place on the meaning map (`place-transcript`)
+  map-share2 map-share3  ;; the share of the word-count spread the map's first two (three) axes keep
+  ;; transcript mode (transcript.nls)
+  transcript-problem    ;; "" or a plain message about the files
+  transcript-turns      ;; rows read from the transcript
+  skipped-turns         ;; of those, turns with no word
+  speaker-names         ;; in order of first appearance
+  kept-speakers         ;; per kept turn: its speaker's index in speaker-names
+  kept-words            ;; per kept turn: (list words counts)
+  kept-vectors          ;; per kept turn: its embedding (my embeddings)
+  kept-rows             ;; per kept turn: its row in the transcript, from 0
+  kept-texts            ;; per kept turn: its text (for the 3D view's hover text)
+  pending               ;; the transcript's whole series, played into `series` by `go`
+]
+
+;; ---------------------------------------------------------------- setup
+
+to setup
+  clear-all
+  apply-rule
+  if align + topic-pull + memory > 1.000001 [
+    user-message "align + topic-pull + memory must be at most 1."
+    stop
+  ]
+  set seed-used ifelse-value fixed-seed? [ seed ] [ new-seed ]
+  random-seed seed-used
+  with-local-randomness [
+    create-speakers 1 [ set color orange set speaker-a self ]
+    create-speakers 1 [ set color 75 set speaker-b self ]
+    set speaker-list (list speaker-a speaker-b)
+    ;; MORE THAN TWO SPEAKERS (`n-speakers`, simulated speakers only: in transcript mode the
+    ;; transcript's `speaker` column decides, and every speaker it names is drawn): C, D, ... after A and B
+    if source != "transcript" [
+      repeat n-speakers - 2 [ create-speakers 1 [ set speaker-list lput self speaker-list ] ]
+    ]
+    create-topic-marks 1 [ set shape "x" set color gray + 2 set size 1.2 ]
+    ask speakers [ set shape "circle" set size 1.6 set own-steps [] set spoke? false ]
+  ]
+  if source = "transcript" [ setup-transcript stop ]
+  make-scales
+  set topic-x 0
+  set topic-y 0
+  ;; random draws at setup, in order: A's themes, B's themes (k = 1..K, x then y; only when
+  ;; memory > 0), then C's, D's, ... themes; A's position (x, y), B's position (x, y), then C's,
+  ;; D's, ...; then the first dwell (hopping topics). With two speakers, `speaker-list` is
+  ;; (list speaker-a speaker-b), so the draws are exactly those of the two-speaker model.
+  foreach speaker-list [ s ->
+    ask s [
+      set hx []
+      set hy []
+      if memory > 0 [
+        repeat scales [
+          set hx lput (theme-size * random-normal 0 1) hx
+          set hy lput (theme-size * random-normal 0 1) hy
+        ]
+      ]
+    ]
+  ]
+  foreach speaker-list [ s ->
+    ask s [
+      set mx topic-x + noise * random-normal 0 1
+      set my topic-y + noise * random-normal 0 1
+    ]
+  ]
+  if topic-mode != "fixed" [ set dwell-left next-dwell ]
+  set series []
+  set turn-log []
+  set current speaker-a
+  set previous last speaker-list   ;; before the first turn: B with two speakers, as before
+  set turn-no 0
+  set alpha 0 set alpha-short 0 set alpha-long 0 set shuffle-score 0
+  set null-alphas []
+  set fluct []
+  set cam-x 0 set cam-y 0 set cam-scale 0
+  reset-ticks
+  if animate? [ draw ]
+end
+
+;; time scales tau = 2, 8, 32, 128, 512 (the first `scales` of them); no random draws
+to make-scales
+  set phis []
+  set gains []
+  let tau 2
+  repeat scales [
+    let phi 1 - 1 / tau
+    set phis lput phi phis
+    set gains lput (theme-size * sqrt (1 - phi * phi)) gains
+    set tau tau * 4
+  ]
+end
+
+;; RULE NOTES: one short line on what the chosen rule does, and one on what to expect (from the
+;; experiments in the Info). Shown by two monitors under the `rule` chooser; NetLogo refreshes
+;; monitors while idle, so they follow the chooser. Pure: no random numbers, nothing set.
+to-report rule-note
+  if source = "transcript" [ report "Turns come from your transcript file." ]
+  if rule = "independent jumps" [ report "Each turn lands anew near the topic." ]
+  if rule = "drift" [ report "Each speaker wanders; nothing pulls." ]
+  if rule = "align" [ report "Each turn moves partway to the last." ]
+  if rule = "topic pull" [ report "Speakers drift; the topic pulls back." ]
+  if rule = "memory (several scales)" [ report "Own themes drift at 2 to 128 turns." ]
+  if rule = "metastable topics" [ report "The topic hops after long waits." ]
+  if rule = "custom mix" [ report "You set align, topic-pull, memory." ]
+  report ""
+end
+
+to-report rule-expect
+  if source = "transcript" [ report "The rule settings do not apply." ]
+  if rule = "independent jumps" [ report "Expect whitish: alpha about 0.6." ]
+  if rule = "drift" [ report "Expect red (brown): alpha near 1.5." ]
+  if rule = "align" [ report "Expect a bent line: not pink." ]
+  if rule = "topic pull" [ report "Expect a bent line: not pink." ]
+  if rule = "memory (several scales)" [ report "Expect alpha near 1 (pink band)." ]
+  if rule = "metastable topics" [ report "Expect a bend: 1.0 short, 0.7 long." ]
+  if rule = "custom mix" [ report "Check alpha-short against alpha-long." ]
+  report ""
+end
+
+;; the named rules set the weights (and, for metastable topics, the topic settings)
+to apply-rule
+  if rule = "independent jumps" [ set align 0 set topic-pull 1 set memory 0 set topic-mode "fixed" ]
+  if rule = "drift" [ set align 0 set topic-pull 0 set memory 0 set topic-mode "fixed" ]
+  if rule = "align" [ set align 0.2 set topic-pull 0 set memory 0 set topic-mode "fixed" ]
+  if rule = "topic pull" [ set align 0 set topic-pull 0.2 set memory 0 set topic-mode "fixed" ]
+  if rule = "memory (several scales)" [ set align 0 set topic-pull 0 set memory 1 set topic-mode "fixed" ]
+  if rule = "metastable topics" [
+    set align 0 set topic-pull 0.3 set memory 0
+    set topic-mode "hops, long tails" set tail 1.5 set mean-dwell 20 set jump-size 10
+  ]
+end
+
+;; ---------------------------------------------------------------- go
+
+to go
+  if source = "transcript" [ go-transcript stop ]
+  if turn-no >= turns [
+    measure-with-null
+    stop
+  ]
+  take-turn
+  if animate? [
+    draw
+    if turn-no mod 32 = 0 and turn-no >= 64 [ measure-quick plot-dfa ]
+  ]
+  tick
+end
+
+;; one whole conversation and its measure, for BehaviorSpace (one step)
+to run-conversation
+  ifelse source = "transcript" [
+    set series pending
+    set turn-no length pending
+  ] [
+    repeat turns - turn-no [ take-turn ]
+  ]
+  measure-with-null
+end
+
+;; transcript mode: one distance per tick, then the measure
+to go-transcript
+  if turn-no >= length pending [
+    measure-with-null
+    stop
+  ]
+  set series lput item turn-no pending series
+  set turn-no turn-no + 1
+  if animate? [
+    set-current-plot "Distance between turns"
+    plot last series
+    draw-transcript
+    if turn-no mod 32 = 0 and turn-no >= 64 [ measure-quick plot-dfa ]
+  ]
+  tick
+end
+
+to take-turn
+  make-scales   ;; so that `scales` and `theme-size` can be changed during a run
+  ;; 1. the topic hops when its dwell runs out
+  if topic-mode != "fixed" [
+    set dwell-left dwell-left - 1
+    if dwell-left <= 0 [
+      set topic-x topic-x + jump-size * random-normal 0 1
+      set topic-y topic-y + jump-size * random-normal 0 1
+      set dwell-left next-dwell
+    ]
+  ]
+  ;; 2. and 3. the speaker's themes and turn noise, inside the hook
+  ;; the turn before this one (with two speakers: always the partner's)
+  let other-one previous
+  let qx [mx] of other-one
+  let qy [my] of other-one
+  ask current [
+    let p next-turn-position
+    let ox mx
+    let oy my
+    set mx item 0 p
+    set my item 1 p
+    set prev-x ox
+    set prev-y oy
+    ;; with two speakers in turn, `spoke?` is true exactly when turn-no >= 2 (the earlier test)
+    if spoke? [ set own-steps lput (distance-between mx my ox oy) own-steps ]
+    set spoke? true
+    set series lput (distance-between mx my qx qy) series
+    set turn-log lput (list (position self speaker-list) mx my topic-x topic-y) turn-log
+  ]
+  set turn-no turn-no + 1
+  if animate? [ set-current-plot "Distance between turns" plot last series ]
+  set previous current
+  set current next-in-order
+end
+
+;; who speaks next. Two speakers alternate. With more, `turn-order` decides: "fixed round"
+;; (A, B, C, ..., A, ...; no random number) or "random next speaker" (any speaker but the one who
+;; just spoke, equally likely: one `random` per turn, drawn only in that branch, after the turn's
+;; other draws). With two speakers the branch is never taken: the next is always the other one.
+to-report next-in-order
+  let n length speaker-list
+  if n > 2 and turn-order = "random next speaker" [
+    report item (random (n - 1)) (remove current speaker-list)
+  ]
+  report item ((position current speaker-list + 1) mod n) speaker-list
+end
+
+;; THE HOOK. Speaker context. Reports (list x y), the speaker's next utterance.
+;; p' = p + align (q - p) + topic-pull (T - p) + memory (G - p) + noise e
+;; q: the partner's last utterance (the turn just before: with more than two speakers, whoever
+;; spoke it); T: the topic; G = T + h1 + ... + hK, the speaker's interests.
+;; Random draws, in order: the themes (k = 1..K, x then y; only when memory > 0), then e (x, y).
+to-report next-turn-position
+  let partner previous
+  let qx [mx] of partner
+  let qy [my] of partner
+  let gx topic-x
+  let gy topic-y
+  if memory > 0 [
+    ;; themes switched on (or rescaled) during a run start from 0, without a draw
+    if length hx != scales [ set hx n-values scales [ 0 ] set hy n-values scales [ 0 ] ]
+    let k 0
+    let nx []
+    let ny []
+    repeat scales [
+      let phi item k phis
+      let g item k gains
+      let vx phi * item k hx + g * random-normal 0 1
+      let vy phi * item k hy + g * random-normal 0 1
+      set nx lput vx nx
+      set ny lput vy ny
+      set gx gx + vx
+      set gy gy + vy
+      set k k + 1
+    ]
+    set hx nx
+    set hy ny
+  ]
+  let ex random-normal 0 1
+  let ey random-normal 0 1
+  report (list
+    (mx + align * (qx - mx) + topic-pull * (topic-x - mx) + memory * (gx - mx) + noise * ex)
+    (my + align * (qy - my) + topic-pull * (topic-y - my) + memory * (gy - my) + noise * ey))
+end
+
+to-report distance-between [x1 y1 x2 y2]
+  let gap-x x1 - x2
+  let gap-y y1 - y2
+  report sqrt (gap-x * gap-x + gap-y * gap-y)
+end
+
+;; turns until the next topic hop: one `random-float` per dwell
+to-report next-dwell
+  let u 1 - random-float 1     ;; in (0, 1]
+  if topic-mode = "hops, even timing" [
+    ;; geometric, mean `mean-dwell`
+    report max (list 1 ceiling (ln u / ln (1 - 1 / mean-dwell)))
+  ]
+  ;; Pareto with tail exponent `tail`, scaled to mean `mean-dwell` before rounding up
+  let d-min mean-dwell * (tail - 1) / tail
+  report max (list 1 ceiling (d-min * u ^ (-1 / tail)))
+end
+
+;; ---------------------------------------------------------------- the measure
+
+to measure-quick
+  if length series < 16 [ stop ]
+  set fluct dfa-fluctuations series
+  let top length series / 4
+  set alpha dfa-fit fluct 4 top
+  set alpha-short dfa-fit fluct 4 16
+  set alpha-long dfa-fit fluct 16 top
+end
+
+;; the shuffle null runs inside with-local-randomness after random-seed (seed-used + 1):
+;; it leaves the model's generator as it was (see dfa.nls)
+to measure-with-null
+  if length series < 16 [ stop ]
+  measure-quick
+  ifelse shuffles >= 2 [
+    set null-alphas dfa-shuffle-alphas series shuffles null-seed
+    let sd dfa-in-order-sd null-alphas
+    set shuffle-score ifelse-value sd = 0 [ 0 ] [ (alpha - dfa-in-order-mean null-alphas) / sd ]
+  ] [ set null-alphas [] set shuffle-score 0 ]
+  if animate? [ plot-dfa plot-null ]
+end
+
+to-report null-seed
+  report seed-used + 1
+end
+
+;; for experiment E5: each speaker's own series, scored against its own shuffles
+to-report own-score [s]
+  let xs [own-steps] of s
+  if length xs < 16 [ report 0 ]
+  report dfa-shuffle-score xs shuffles (null-seed + 1 + position s speaker-list)   ;; A: + 1, B: + 2, as before
+end
+
+;; SECONDARY MEASURE (added after E1; design note, amendment A8). The measured series counts
+;; every turn twice (once as the end of a distance, once as the start of the next), which adds
+;; short-range correlation by construction. Taking every second distance (B's reply to A, then
+;; the next reply to A, ...) uses each turn once: N / 2 values, no overlap.
+to-report paired-series
+  let out []
+  let i 1
+  while [i < length series] [
+    set out lput item i series out
+    set i i + 2
+  ]
+  report out
+end
+
+;; (list alpha alpha-short alpha-long shuffle-score) of the paired series; the null seeded seed + 4
+to-report paired-measure
+  let xs paired-series
+  if length xs < 16 [ report (list 0 0 0 0) ]
+  report lput (dfa-shuffle-score xs shuffles (null-seed + 3)) dfa-summary xs
+end
+
+to-report color-word
+  if alpha = 0 [ report "-" ]
+  if alpha < 0.75 [ report "whitish" ]
+  if alpha <= 1.25 [ report "pinkish" ]
+  report "reddish"
+end
+
+;; the pink test of the design note: all three
+to-report pink?
+  report alpha >= 0.8 and alpha <= 1.2 and abs (alpha-long - alpha-short) <= 0.2 and shuffle-score > 1.96
+end
+
+;; the end-of-run probe of the generator
+to-report probe
+  report (list random-float 1 random-float 1 random 1000000)
+end
+
+;; ---------------------------------------------------------------- known colors and validation
+
+;; run the DFA on a series of known color (local randomness: the model's run is not touched)
+to try-known-color
+  let xs []
+  with-local-randomness [
+    random-seed seed
+    if known-color = "white noise" [ set xs dfa-white-noise turns ]
+    if known-color = "random walk" [ set xs dfa-random-walk turns ]
+    if known-color = "fGn, H = 0.75" [ set xs dfa-fgn turns 0.75 ]
+  ]
+  set series xs
+  set turn-no length xs
+  clear-plot-named "Distance between turns"
+  set-current-plot "Distance between turns"
+  foreach xs [ v -> plot v ]
+  measure-with-null
+  plot-dfa
+  plot-null
+  print (word known-color ", " length xs " values, seed " seed ": alpha " precision alpha 3
+    " (short " precision alpha-short 3 ", long " precision alpha-long 3 "), shuffle score " precision shuffle-score 2)
+end
+
+to clear-plot-named [plot-title]
+  set-current-plot plot-title
+  clear-plot
+end
+
+;; the validation series V1 to V3: seed s, a fresh generator per kind
+to-report validation-series [series-kind s n-len]
+  let xs []
+  with-local-randomness [
+    random-seed s
+    if series-kind = "white" [ set xs dfa-white-noise n-len ]
+    if series-kind = "walk" [ set xs dfa-random-walk n-len ]
+    if series-kind = "fgn75" [ set xs dfa-fgn n-len 0.75 ]
+  ]
+  report xs
+end
+
+;; alphas of one kind for seeds 101..120
+to-report validation-alphas [series-kind n-len]
+  report map [ s -> dfa-alpha validation-series series-kind s n-len ] n-values 20 [ i -> 101 + i ]
+end
+
+;; V4: shuffle scores of white noise for seeds 101..120, the null seeded s + 1
+to-report validation-white-scores [n-len k]
+  report map [ s -> dfa-shuffle-score (validation-series "white" s n-len) k (s + 1) ] n-values 20 [ i -> 101 + i ]
+end
+
+to-report count-in [xs lo hi]
+  report length filter [ v -> v >= lo and v <= hi ] xs
+end
+
+to validate-dfa
+  print "Validating the DFA on series of known color (seeds 101 to 120, 512 values):"
+  let w validation-alphas "white" 512
+  print (word "  V1 white noise, alpha in [0.40, 0.60]: " count-in w 0.40 0.60 " of 20 (needs 19)")
+  let r validation-alphas "walk" 512
+  print (word "  V2 random walk, alpha in [1.35, 1.65]: " count-in r 1.35 1.65 " of 20 (needs 19)")
+  let f validation-alphas "fgn75" 512
+  print (word "  V3 fGn H = 0.75, alpha in [0.65, 0.85]: " count-in f 0.65 0.85 " of 20 (needs 19)")
+  let z validation-white-scores 512 shuffles
+  print (word "  V4 white noise, shuffle score in [-1.96, 1.96] (" shuffles " shuffles): " count-in z -1.96 1.96 " of 20 (needs 18)")
+end
+
+;; ---------------------------------------------------------------- drawing (changes no result)
+;;
+;; THE WORLD: three panels, read map, then signal, then color.
+;;   1. Map of meanings (patches x 0..51, y 14..49): each turn a speech bubble, the topic a pin,
+;;      each speaker's interest point a ring (memory rule), the measured gap a labeled ruler.
+;;      Fixed scale: the scale only doubles when the pair no longer fits, and the map re-centers
+;;      in one jump when a speaker leaves its middle.
+;;   2. The signal (x 0..51, y 0..12): one bar per turn, the newest on the right.
+;;   3. Its color (x 53..79): a white-pink-brown bar with this run's alpha, alpha-short, alpha-long.
+;; NUMBER-NEUTRAL: every procedure below runs its agent work inside `with-local-randomness`, sets
+;; only drawing globals (cam-x, cam-y, cam-scale, strip-top, world-ready?, drawer), and reads the
+;; model's state without changing it. tests/test_neutral.py checks this statically.
+;; Each bubble keeps the numbers of its turn (right-click it and choose inspect): `turn`,
+;; `said-by`, its place `mx` `my`, `gap` (the measured distance), `to-topic`, `to-interest`, and
+;; how far each term of the rule moved it (`step`, `pull-partner`, `pull-topic`, `pull-interest`,
+;; `noise-step`), all computed from values the turn already used, with no random numbers.
+
+to-report map-x [x]
+  report 25.5 + (x - cam-x) / cam-scale
+end
+to-report map-y [y]
+  report 31.5 + (y - cam-y) / cam-scale
+end
+to-report on-map? [px py]
+  report px >= 0 and px <= 51 and py >= 16 and py <= 47
+end
+
+;; paint the panels and make the fixed labels, once per setup (inside local randomness)
+to setup-world
+  with-local-randomness [
+    ask patches [
+      set pcolor ifelse-value pxcor = 52 or (pycor = 13 and pxcor < 52) [ [70 70 76] ]
+        [ ifelse-value pxcor > 52 [ [30 30 34] ] [ ifelse-value pycor > 13 [ [26 30 38] ] [ [34 34 38] ] ] ]
+    ]
+    ;; the color bar: alpha 0.25 at pycor 3 up to 1.75 at pycor 46
+    ask patches with [pxcor >= 64 and pxcor <= 67 and pycor >= 3 and pycor <= 46] [
+      set pcolor color-of-alpha (0.25 + 1.5 * (pycor - 3) / 43)
+    ]
+    make-label 51.4 48.6 "1. MAP OF MEANINGS (not sound): each bubble is one turn" [220 220 220] "fixed"
+    make-label 51.4 12.4 "2. THE SIGNAL: one bar per turn, newest at right" [220 220 220] "fixed"
+    make-label 79.4 48.6 "3. ITS COLOR (DFA)" [220 220 220] "fixed"
+    foreach (list (list 0.5 "white 0.5" "slope 0") (list 1.0 "pink 1.0" "slope -1") (list 1.5 "brown 1.5" "slope -2")) [ r ->
+      make-label 63.4 (alpha-y item 0 r + 0.5) item 1 r [230 230 230] "fixed"
+      make-label 63.4 (alpha-y item 0 r - 0.9) item 2 r [160 160 160] "fixed"
+    ]
+    foreach ["alpha" "alpha-short" "alpha-long"] [ nm ->
+      create-markers 1 [ set shape "default" set heading 270 set color white set size 1.6 set name nm hide-turtle ]
+    ]
+    create-labelers 1 [ set shape "blank" set pen-size 6 set drawer self set kind "drawer" ]
+    let k 0
+    repeat length speaker-list [
+      create-rings 1 [ set shape "ring" set size 1.8 set owner k hide-turtle ]
+      set k k + 1
+    ]
+    ask speakers [ set shape "circle" set size 0.7 ]
+    ask topic-marks [ set shape "flag" set size 2 set color [190 190 190] set label "topic" set label-color [190 190 190] ]
+    set strip-top 0.5
+    set world-ready? true
+  ]
+end
+
+to make-label [x y txt c what]
+  with-local-randomness [
+    create-labelers 1 [ set shape "blank" setxy x y set label txt set label-color c set kind what ]
+  ]
+end
+
+to-report alpha-y [a]
+  report 3 + 43 * (a - 0.25) / 1.5
+end
+
+;; white (0.5) to pink (1.0) to brown (1.5), as an RGB list
+to-report color-of-alpha [a]
+  let w [236 236 236]
+  let p [232 120 160]
+  let b [139 90 43]
+  if a <= 0.5 [ report w ]
+  if a <= 1.0 [ report mix-rgb w p ((a - 0.5) / 0.5) ]
+  if a <= 1.5 [ report mix-rgb p b ((a - 1.0) / 0.5) ]
+  report b
+end
+
+to-report mix-rgb [c1 c2 f]
+  report (map [ [u v] -> round (u + (v - u) * f) ] c1 c2)
+end
+
+to-report speaker-rgb [k]   ;; k: 0 for A, 1 for B, 2 for C, ...
+  report item (k mod 6) [ [241 106 21] [57 172 169] [168 120 220] [228 190 40] [90 160 235] [235 90 120] ]
+end
+
+to-report letter [k]
+  report item (k mod 6) ["A" "B" "C" "D" "E" "F"]
+end
+
+to draw
+  with-local-randomness [
+    if world-ready? != true [ setup-world ]
+    if turn-no > 0 [ add-bubble ]
+    ask bubbles [ set age age + 1 ]
+    ask bubbles with [age > 20] [ die ]
+    fit-map
+    ;; turns, speakers, topic and interest rings on the map, hidden when off the map
+    ask bubbles [
+      show-on-map mx my
+      set color lput (round (255 * (1 - age / 24))) speaker-rgb speaker-k
+      set size ifelse-value age = 1 [ 4.5 ] [ 3.5 ]
+      set label ifelse-value age = 1 [ (word said-by ", turn " turn) ] [ "" ]
+    ]
+    ask speakers [ show-on-map mx my set color speaker-rgb position self speaker-list ]
+    ask topic-marks [ show-on-map topic-x topic-y ]
+    let k 0
+    foreach speaker-list [ s ->
+      let g interest-of s
+      ask rings with [owner = k] [
+        set mx item 0 g
+        set my item 1 g
+        set color speaker-rgb k
+        set label (word letter k "'s interests")
+        set label-color speaker-rgb k
+        ifelse memory > 0 [ show-on-map mx my ] [ hide-turtle ]
+      ]
+      set k k + 1
+    ]
+    ;; the ruler: from the newest turn to the partner's last turn, labeled with the measured gap
+    ask links [ die ]
+    let newest one-of bubbles with [age = 1]
+    if newest != nobody [
+      let partner item [after-k] of newest speaker-list
+      if not [hidden?] of newest and not [hidden?] of partner [
+        ask newest [ create-ruler-with partner [
+          set color white set thickness 0.18
+          set label (word "gap " precision [gap] of myself 2) set label-color white
+        ] ]
+      ]
+    ]
+    ask rings with [not hidden?] [
+      let s item owner speaker-list
+      if not [hidden?] of s [ create-tether-with s [ set color lput 120 [color] of myself set thickness 0 ] ]
+    ]
+    draw-strip
+    draw-color-bar
+    draw-scale-bar
+  ]
+end
+
+;; the speaker's interest point G = T + h1 + ... + hK (the topic when memory is off)
+to-report interest-of [s]
+  let gx topic-x
+  let gy topic-y
+  foreach [hx] of s [ v -> set gx gx + v ]
+  foreach [hy] of s [ v -> set gy gy + v ]
+  report list gx gy
+end
+
+;; the bubble of the turn just taken, with the numbers of that turn
+to add-bubble
+  with-local-randomness [
+    let entry last turn-log                ;; (list speaker x y topic-x topic-y)
+    let k item 0 entry
+    let s item k speaker-list
+    ;; the turn before: its speaker (before the first turn, the last in the order)
+    let qk ifelse-value length turn-log >= 2 [ item 0 item (length turn-log - 2) turn-log ] [ length speaker-list - 1 ]
+    let q item qk speaker-list
+    let x item 1 entry
+    let y item 2 entry
+    let tx item 3 entry
+    let ty item 4 entry
+    let g interest-of s
+    let ox [prev-x] of s
+    let oy [prev-y] of s
+    let qx [mx] of q
+    let qy [my] of q
+    ;; the rule's terms: p' - p = align (q - p) + topic-pull (T - p) + memory (G - p) + noise e
+    let ax align * (qx - ox)
+    let ay align * (qy - oy)
+    let cx topic-pull * (tx - ox)
+    let cy topic-pull * (ty - oy)
+    let m-x memory * (item 0 g - ox)
+    let m-y memory * (item 1 g - oy)
+    create-bubbles 1 [
+      set shape "bubble"
+      set turn turn-no
+      set said-by letter k
+      set speaker-k k
+      set after letter qk
+      set after-k qk
+      set mx x
+      set my y
+      set gap last series
+      set to-topic distance-between x y tx ty
+      set to-interest distance-between x y item 0 g item 1 g
+      set step distance-between x y ox oy
+      set pull-partner distance-between ax ay 0 0
+      set pull-topic distance-between cx cy 0 0
+      set pull-interest distance-between m-x m-y 0 0
+      set noise-step distance-between (x - ox - ax - cx - m-x) (y - oy - ay - cy - m-y) 0 0
+      set label-color white
+      set age 0
+    ]
+  ]
+end
+
+;; fixed scale: double the scale (meaning units per patch) while the pair, the topic and the
+;; interest points do not fit; re-center in one jump when a speaker leaves the map's middle
+to fit-map
+  let places map [ s -> list [mx] of s [my] of s ] speaker-list
+  let cx 0
+  let cy 0
+  foreach places [ p -> set cx cx + item 0 p / length places set cy cy + item 1 p / length places ]
+  let pts lput (list topic-x topic-y) places
+  if memory > 0 [ set pts sentence pts map [ s -> interest-of s ] speaker-list ]
+  let reach 0
+  foreach pts [ p -> set reach max (list reach abs (item 0 p - cx) abs (item 1 p - cy)) ]
+  let moved? false
+  if cam-scale <= 0 or turn-no <= 1 [ set cam-scale 0.125 set moved? true ]
+  while [reach > 13 * cam-scale] [ set cam-scale cam-scale * 2 set moved? true ]
+  let off? false
+  foreach places [ p ->
+    if abs (map-x item 0 p - 25.5) > 15 or abs (map-y item 1 p - 31.5) > 10 [ set off? true ]
+  ]
+  if moved? or off? [ set cam-x cx set cam-y cy ]
+end
+
+to show-on-map [x y]
+  let px map-x x
+  let py map-y y
+  ifelse on-map? px py [ setxy px py show-turtle ] [ hide-turtle ]
+end
+
+;; the scale bar, bottom left of the map: 4 patches long
+to draw-scale-bar
+  with-local-randomness [
+    ask drawer [
+      pen-up setxy 1 15.4 pen-down set color white set pen-size 2 setxy 5 15.4 pen-up set pen-size 6
+    ]
+    ask labelers with [kind = "scale"] [ die ]
+    make-label 19 15.4 (word "= " (4 * cam-scale) " units of meaning") [200 200 200] "scale"
+  ]
+end
+
+;; the signal strip: the last 48 values of the series as bars, colored by who spoke
+to draw-strip
+  with-local-randomness [
+    clear-drawing
+    ask labelers with [kind = "strip"] [ die ]
+    let n min (list 48 length series)
+    if n > 0 [
+      let shown sublist series (length series - n) length series
+      let top max shown
+      if top > strip-top or top < strip-top / 4 [
+        set strip-top 0.5
+        while [strip-top < top] [ set strip-top strip-top * 2 ]
+      ]
+      let first-k length series - n
+      let i 0
+      ask drawer [
+        foreach shown [ v ->
+          let k first-k + i
+          set color lput (ifelse-value i = n - 1 [ 255 ] [ 200 ]) speaker-rgb bar-speaker k
+          pen-up setxy (51 - (n - 1 - i)) 0.6 pen-down
+          setxy xcor (0.6 + 10.6 * (min (list v strip-top)) / strip-top) pen-up
+          set i i + 1
+        ]
+      ]
+      make-strip-label 3.4 11.2 (word strip-top)
+      make-strip-label 3.4 0.8 "0"
+      make-strip-label 51.4 11.2 (word "newest: " precision last series 2)
+    ]
+  ]
+end
+
+to make-strip-label [x y txt]
+  make-label x y txt [190 190 190] "strip"
+end
+
+;; who spoke the turn that ended distance k (k from 0), as a place in the speaking order
+to-report bar-speaker [k]
+  if source = "transcript" [ report ifelse-value k + 1 < length kept-speakers [ item (k + 1) kept-speakers ] [ 0 ] ]
+  if k < length turn-log [ report item 0 item k turn-log ]
+  report k mod 2
+end
+
+;; the color bar's markers: this run's alpha, alpha-short and alpha-long, from the last measure
+to draw-color-bar
+  with-local-randomness [
+    ask labelers with [kind = "value"] [ die ]
+    ifelse length series < 128 or alpha-long = 0 [
+      ask markers [ hide-turtle ]
+      make-value-label 79.4 26 "needs 128+"
+      make-value-label 79.4 24.6 (word "turns (now " length series ")")
+    ] [
+      let vals (list alpha alpha-short alpha-long)
+      let ys map [ a -> alpha-y max (list 0.25 min (list 1.75 a)) ] vals
+      ;; label rows nudged apart so they never overlap
+      let order sort-by [ [i j] -> item i ys < item j ys ] [0 1 2]
+      let ly ys
+      foreach [1 2] [ r ->
+        let lo item (r - 1) order
+        let hi item r order
+        if item hi ly - item lo ly < 2.6 [ set ly replace-item hi ly (item lo ly + 2.6) ]
+      ]
+      let names ["alpha" "alpha-short" "alpha-long"]
+      let shorts ["alpha" "short" "long"]
+      let notes ["all scales" "4-16 turns" "16+ turns"]
+      foreach [0 1 2] [ i ->
+        ask markers with [name = item i names] [
+          setxy 68.6 item i ys
+          set size ifelse-value i = 0 [ 1.6 ] [ 1.1 ]
+          show-turtle
+        ]
+        make-value-label 79.4 (item i ly + 0.4) (word item i shorts " " precision item i vals 2)
+        make-value-label 79.4 (item i ly - 0.9) item i notes
+      ]
+      make-value-label 79.4 46.8 (word color-word ", updates every 32 turns")
+    ]
+  ]
+end
+
+to make-value-label [x y txt]
+  make-label x y txt [235 235 235] "value"
+end
+
+to plot-dfa
+  if empty? fluct [ stop ]
+  set-current-plot "DFA"
+  clear-plot
+  let x0 ln item 0 item 0 fluct
+  let y0 ln item 1 item 0 fluct
+  let x1 ln item 0 last fluct
+  foreach (list (list "white 0.5" 0.5) (list "pink 1.0" 1.0) (list "red 1.5" 1.5)) [ r ->
+    set-current-plot-pen item 0 r
+    plot-pen-up plotxy x0 y0 plot-pen-down plotxy x1 (y0 + item 1 r * (x1 - x0))
+  ]
+  set-current-plot-pen "F(n)"
+  foreach fluct [ p -> if item 1 p > 0 [ plotxy ln item 0 p ln item 1 p ] ]
+  plot-scales
+end
+
+;; "Color at each time scale": the slope of the DFA line over one octave of box sizes (n to 2n),
+;; drawn at the octave's middle, against log2 of the box size. Read from `fluct` with `dfa-fit`:
+;; no random numbers, and no global is set, so it changes no result.
+to plot-scales
+  if empty? fluct [ stop ]
+  set-current-plot "Color at each time scale"
+  clear-plot
+  let top item 0 last fluct
+  let x0 log (item 0 item 0 fluct) 2
+  let x1 log top 2
+  foreach (list (list "white 0.5" 0.5) (list "pink 1.0" 1.0) (list "red 1.5" 1.5)) [ r ->
+    set-current-plot-pen item 0 r
+    plot-pen-up plotxy x0 item 1 r plot-pen-down plotxy x1 item 1 r
+  ]
+  set-current-plot-pen "this run"
+  foreach fluct [ p ->
+    let n item 0 p
+    if 2 * n <= top [ plotxy ((log n 2) + 0.5) (dfa-fit fluct n (2 * n)) ]
+  ]
+end
+
+to plot-null
+  set-current-plot "Shuffle null"
+  clear-plot
+  if empty? null-alphas [ stop ]
+  set-current-plot-pen "shuffled"
+  set-plot-x-range precision (min (list alpha min null-alphas) - 0.1) 1 precision (max (list alpha max null-alphas) + 0.1) 1
+  set-histogram-num-bars 20
+  histogram null-alphas
+  set-current-plot-pen "this run"
+  plot-pen-up plotxy alpha 0 plot-pen-down plotxy alpha (length null-alphas / 4)
+end
+
+;; ---------------------------------------------------------------- the 3D view: "Meaning over time"
+;; Five zero-argument reporters, one entry per turn so far (turn i = point i), all the same length.
+;; They only read lists the run already keeps (`turn-log`, `series`; in transcript mode `turn-px`,
+;; `turn-py`, `pending`, `kept-texts`): no random numbers, no changes to the world, the globals or
+;; the plots. Before `setup`, or when the transcript failed to load, every one reports an empty list.
+;; Simulated speakers: the speakers' meaning positions at each turn. Transcript mode: the turns' places
+;; on the meaning map (`place-transcript`), turns 0 .. `turn-no` as the map shows them.
+
+;; how many turns the view shows; the mode is read from the data the run holds, not from `source`
+to-report view3d-n
+  if is-list? turn-log [ report length turn-log ]
+  if is-list? kept-speakers and is-list? kept-texts and is-list? turn-px and not empty? kept-speakers and length turn-px = length kept-speakers [
+    report min (list length kept-speakers (turn-no + 1))
+  ]
+  report 0
+end
+
+;; x: the first meaning axis of each turn
+to-report view3d-x
+  let n view3d-n
+  if is-list? turn-log [ report map [ en -> item 1 en ] turn-log ]
+  report sublist (ifelse-value n > 0 [ turn-px ] [ [] ]) 0 n
+end
+
+;; y: the second meaning axis of each turn
+to-report view3d-y
+  let n view3d-n
+  if is-list? turn-log [ report map [ en -> item 2 en ] turn-log ]
+  report sublist (ifelse-value n > 0 [ turn-py ] [ [] ]) 0 n
+end
+
+;; z: time, the turn's number from 1 (the same number the 2D bubbles show)
+to-report view3d-z
+  report n-values view3d-n [ i -> i + 1 ]
+end
+
+;; group: the speaker of each turn (A, B, ... or the transcript's names; the view gives each speaker a color)
+to-report view3d-group
+  let n view3d-n
+  if is-list? turn-log [ report map [ en -> letter item 0 en ] turn-log ]
+  report map [ k -> letter-or-name k ] sublist (ifelse-value n > 0 [ kept-speakers ] [ [] ]) 0 n
+end
+
+;; measure: what the model measured for each turn, the distance from the turn before (the first turn has
+;; none and reports 0)
+to-report view3d-measure
+  let n view3d-n
+  if is-list? turn-log [ report n-values n [ i -> item i series ] ]
+  report n-values n [ i -> ifelse-value i > 0 [ item (i - 1) pending ] [ 0 ] ]
+end
+
+;; label: the hover text. Simulated: "A, turn 5, gap 0.83". Transcript: "Socrates, turn 5: <the first
+;; 90 characters of the text>, gap 0.83" (the first turn has no gap)
+to-report view3d-label
+  let n view3d-n
+  if is-list? turn-log [
+    report n-values n [ i ->
+      (word (letter item 0 item i turn-log) ", turn " (i + 1) ", gap " (precision item i series 2))
+    ]
+  ]
+  report n-values n [ i ->
+    (word letter-or-name item i kept-speakers ", turn " (i + 1) ": " (view3d-snippet item i kept-texts)
+      ifelse-value i > 0 [ (word ", gap " precision item (i - 1) pending 2) ] [ "" ])
+  ]
+end
+
+;; a turn's text cut at about 90 characters
+to-report view3d-snippet [txt]
+  report ifelse-value length txt > 90 [ (word substring txt 0 89 "…") ] [ txt ]
+end

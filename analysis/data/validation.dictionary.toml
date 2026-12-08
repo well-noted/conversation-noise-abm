@@ -1,0 +1,30 @@
+# Data dictionary for validation.csv
+description = "The DFA checked on series of known color made inside the model: white noise, fractional Gaussian noise (Hurst 0.75) and a random walk, seeds 101 to 120 (20 values per list)."
+source = "Headless BehaviorSpace runs of conversation-noise.nlogox in NetLogo 7.0.4 (run 2026-11-15)."
+license = "GPL-3.0-or-later, same as the model (Copyright 2026 Thomas Tuoti)."
+error = "Simulated, so there is no measurement error: the numbers are what the model computed. The spread over seeds is the variation the experiment reports."
+
+[sensitivity]
+class = "public"
+indigenous = false
+
+[file]
+name = "validation.csv"
+what = "The DFA checked on series of known color made inside the model: white noise, fractional Gaussian noise (Hurst 0.75) and a random walk, seeds 101 to 120 (20 values per list)."
+made_by = "Copied unchanged from research/conversation-noise/runs/validation.csv"
+credit = "No outside data: every conversation is simulated by the model."
+format = "NetLogo BehaviorSpace table, version 2.0: six header lines, then a quoted CSV table whose header row starts with [run number]. List-valued cells are written [a b c]."
+
+[columns]
+"[run number]" = "Run index within the experiment"
+"animate?" = "false: runs without drawing"
+"seed" = "Random seed (1 to 20 for experiments)"
+"fixed-seed?" = "true: the run used the seed in `seed`"
+"[step]" = "Steps run (the model runs its measure at setup)"
+"validation-alphas \"white\" 512" = "Alpha of white noise, 512 values, one entry per seed 101 to 120"
+"validation-alphas \"walk\" 512" = "Alpha of a random walk, 512 values"
+"validation-alphas \"fgn75\" 512" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 512 values"
+"validation-white-scores 512 200" = "Shuffle score of white noise, 512 values, 200 shuffles"
+"validation-alphas \"white\" 320" = "Alpha of white noise, 320 values (the paper's average conversation length)"
+"validation-alphas \"walk\" 320" = "Alpha of a random walk, 320 values"
+"probe" = "Three draws from the random generator at the end, used to compare engines exactly"
