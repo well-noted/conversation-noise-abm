@@ -1,0 +1,2132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<model version="NetLogo 7.0.4" snapToGrid="true">
+  <code><![CDATA[;; Conversation noise: two speakers in a meaning space, and the color of the turn-to-turn series.
+;; Author: Thomas Tuoti. See the Info tab.
+;;
+;; THE HOOK: where the speaker goes next is decided in one reporter, `next-turn-position`, and
+;; nowhere else. Another rule (for example one that asks a language model) can replace that
+;; reporter and keep every measure, plot and test.
+;;
+;; TRANSCRIPT MODE (`source` = "transcript"): the turns come from a CSV file instead of the
+;; speakers; see transcript.nls. The simulated mode is unchanged by it.
+;;
+;; The model has no 3D landscape (no patch variables to raise). Its 3D view is "Meaning over time":
+;; one point per turn, x and y = the two meaning axes, z = the turn's number (time rises),
+;; the color = the speaker, and hovering a point shows who spoke, the
+;; text (transcript mode) and the measured gap. The reporters below (`view3d-x` ... `view3d-label`)
+;; only read what the run has already computed (no random numbers, no changes). NetLogo keeps
+;; these lines as comments. To drop the conversation view, delete the two lines below.
+; @view3d-points x=view3d-x y=view3d-y z=view3d-z group=view3d-group label=view3d-label open=time
+; @view3d-measure view3d-measure "the distance from the turn before"
+; Widget colors by meaning: blue = the conversation rule, violet = memory and noise, lime = the topic,
+; cyan = who speaks, orange = a real conversation from a file, gray = how the run is measured and shown.
+; @widget-color rule blue
+; @widget-color align blue
+; @widget-color topic-pull blue
+; @widget-color memory blue
+; @widget-color scales violet
+; @widget-color theme-size violet
+; @widget-color noise violet
+; @widget-color topic-mode lime
+; @widget-color mean-dwell lime
+; @widget-color tail lime
+; @widget-color jump-size lime
+; @widget-color n-speakers cyan
+; @widget-color turn-order cyan
+; @widget-color source orange
+; @widget-color transcript-file orange
+; @widget-color distance-from orange
+; @widget-color embeddings-file orange
+; @widget-color turns gray
+; @widget-color shuffles gray
+; @widget-color seed gray
+; @widget-color fixed-seed? gray
+; @widget-color known-color gray
+; @widget-color animate? gray
+
+extensions [ csv ]
+__includes [ "dfa.nls" "transcript.nls" ]
+
+breed [ speakers speaker ]
+;; drawing only (the world's three panels; see "drawing" below)
+breed [ bubbles bubble ]          ;; one speech bubble per recent turn, with that turn's numbers
+breed [ topic-marks topic-mark ]  ;; the topic pin
+breed [ rings ring ]              ;; each speaker's interest point (memory rule)
+breed [ markers marker ]          ;; alpha, alpha-short, alpha-long on the color bar
+breed [ labelers labeler ]        ;; text in the world, and the pen that draws the signal strip
+breed [ voices voice ]            ;; transcript mode: one interest ring per speaker found in the transcript
+undirected-link-breed [ rulers ruler ]    ;; the measured gap
+undirected-link-breed [ tethers tether ]  ;; a speaker to its interest point
+
+speakers-own [
+  mx my         ;; position in the meaning space (the speaker's last utterance)
+  hx hy         ;; themes: one value per time scale, x and y
+  own-steps     ;; this speaker's own step lengths, turn to its next turn
+  prev-x prev-y ;; where this speaker's turn before the last one was (for the bubbles' numbers)
+  spoke?        ;; has this speaker taken a turn yet
+]
+bubbles-own [
+  turn said-by mx my   ;; the turn's number, its speaker ("A", "B", ...), and its place in the meaning space
+  speaker-k            ;; its speaker's place in `speaker-list`, from 0
+  after after-k        ;; the speaker of the turn before ("A", "B", ...) and that speaker's place
+  gap                  ;; the measured distance: this turn to the turn before (the partner's)
+  to-topic             ;; distance to the topic
+  to-interest          ;; distance to the speaker's interest point G (= the topic when memory is 0)
+  step                 ;; distance from the speaker's own previous turn
+  pull-partner pull-topic pull-interest noise-step   ;; the length of each term of the rule
+  age
+]
+rings-own [ mx my owner ]
+markers-own [ name ]
+labelers-own [ kind ]
+voices-own [ place ]              ;; the speaker's place in `speaker-names`, from 0
+
+globals [
+  speaker-a speaker-b   ;; the first two speakers (in transcript mode: the transcript's first two, for `own-score`)
+  speaker-list          ;; every speaker, in speaking order: A, B, then C, D, ... (`n-speakers`)
+  current               ;; whose turn it is
+  previous              ;; who took the turn before: the measured gap and `align` refer to that turn
+  topic-x topic-y       ;; the shared topic
+  dwell-left            ;; turns until the topic hops
+  phis gains            ;; per time scale: phi_k and theme-size * sqrt (1 - phi_k ^ 2)
+  series                ;; the measured series: distance from each turn to the turn before
+  turn-log              ;; per turn: (list speaker x y topic-x topic-y), speaker 0 = A, 1 = B
+  turn-no
+  seed-used
+  ;; the measure
+  alpha alpha-short alpha-long
+  shuffle-score null-alphas
+  fluct                 ;; [n F(n)] pairs of the last measure
+  ;; drawing
+  cam-x cam-y cam-scale  ;; the map's center and its scale (units of meaning per patch)
+  strip-top              ;; the signal strip's top value
+  world-ready?           ;; the panels are painted
+  drawer                 ;; the turtle whose pen draws the signal strip
+  turn-px turn-py turn-pz ;; transcript mode: each kept turn's place on the meaning map (`place-transcript`)
+  map-share2 map-share3  ;; the share of the word-count spread the map's first two (three) axes keep
+  ;; transcript mode (transcript.nls)
+  transcript-problem    ;; "" or a plain message about the files
+  transcript-turns      ;; rows read from the transcript
+  skipped-turns         ;; of those, turns with no word
+  speaker-names         ;; in order of first appearance
+  kept-speakers         ;; per kept turn: its speaker's index in speaker-names
+  kept-words            ;; per kept turn: (list words counts)
+  kept-vectors          ;; per kept turn: its embedding (my embeddings)
+  kept-rows             ;; per kept turn: its row in the transcript, from 0
+  kept-texts            ;; per kept turn: its text (for the 3D view's hover text)
+  pending               ;; the transcript's whole series, played into `series` by `go`
+]
+
+;; ---------------------------------------------------------------- setup
+
+to setup
+  clear-all
+  apply-rule
+  if align + topic-pull + memory > 1.000001 [
+    user-message "align + topic-pull + memory must be at most 1."
+    stop
+  ]
+  set seed-used ifelse-value fixed-seed? [ seed ] [ new-seed ]
+  random-seed seed-used
+  with-local-randomness [
+    create-speakers 1 [ set color orange set speaker-a self ]
+    create-speakers 1 [ set color 75 set speaker-b self ]
+    set speaker-list (list speaker-a speaker-b)
+    ;; MORE THAN TWO SPEAKERS (`n-speakers`, simulated speakers only: in transcript mode the
+    ;; transcript's `speaker` column decides, and every speaker it names is drawn): C, D, ... after A and B
+    if source != "transcript" [
+      repeat n-speakers - 2 [ create-speakers 1 [ set speaker-list lput self speaker-list ] ]
+    ]
+    create-topic-marks 1 [ set shape "x" set color gray + 2 set size 1.2 ]
+    ask speakers [ set shape "circle" set size 1.6 set own-steps [] set spoke? false ]
+  ]
+  if source = "transcript" [ setup-transcript stop ]
+  make-scales
+  set topic-x 0
+  set topic-y 0
+  ;; random draws at setup, in order: A's themes, B's themes (k = 1..K, x then y; only when
+  ;; memory > 0), then C's, D's, ... themes; A's position (x, y), B's position (x, y), then C's,
+  ;; D's, ...; then the first dwell (hopping topics). With two speakers, `speaker-list` is
+  ;; (list speaker-a speaker-b), so the draws are exactly those of the two-speaker model.
+  foreach speaker-list [ s ->
+    ask s [
+      set hx []
+      set hy []
+      if memory > 0 [
+        repeat scales [
+          set hx lput (theme-size * random-normal 0 1) hx
+          set hy lput (theme-size * random-normal 0 1) hy
+        ]
+      ]
+    ]
+  ]
+  foreach speaker-list [ s ->
+    ask s [
+      set mx topic-x + noise * random-normal 0 1
+      set my topic-y + noise * random-normal 0 1
+    ]
+  ]
+  if topic-mode != "fixed" [ set dwell-left next-dwell ]
+  set series []
+  set turn-log []
+  set current speaker-a
+  set previous last speaker-list   ;; before the first turn: B with two speakers, as before
+  set turn-no 0
+  set alpha 0 set alpha-short 0 set alpha-long 0 set shuffle-score 0
+  set null-alphas []
+  set fluct []
+  set cam-x 0 set cam-y 0 set cam-scale 0
+  reset-ticks
+  if animate? [ draw ]
+end
+
+;; time scales tau = 2, 8, 32, 128, 512 (the first `scales` of them); no random draws
+to make-scales
+  set phis []
+  set gains []
+  let tau 2
+  repeat scales [
+    let phi 1 - 1 / tau
+    set phis lput phi phis
+    set gains lput (theme-size * sqrt (1 - phi * phi)) gains
+    set tau tau * 4
+  ]
+end
+
+;; RULE NOTES: one short line on what the chosen rule does, and one on what to expect (from the
+;; experiments in the Info). Shown by two monitors under the `rule` chooser; NetLogo refreshes
+;; monitors while idle, so they follow the chooser. Pure: no random numbers, nothing set.
+to-report rule-note
+  if source = "transcript" [ report "Turns come from your transcript file." ]
+  if rule = "independent jumps" [ report "Each turn lands anew near the topic." ]
+  if rule = "drift" [ report "Each speaker wanders; nothing pulls." ]
+  if rule = "align" [ report "Each turn moves partway to the last." ]
+  if rule = "topic pull" [ report "Speakers drift; the topic pulls back." ]
+  if rule = "memory (several scales)" [ report "Own themes drift at 2 to 128 turns." ]
+  if rule = "metastable topics" [ report "The topic hops after long waits." ]
+  if rule = "custom mix" [ report "You set align, topic-pull, memory." ]
+  report ""
+end
+
+to-report rule-expect
+  if source = "transcript" [ report "The rule settings do not apply." ]
+  if rule = "independent jumps" [ report "Expect whitish: alpha about 0.6." ]
+  if rule = "drift" [ report "Expect red (brown): alpha near 1.5." ]
+  if rule = "align" [ report "Expect a bent line: not pink." ]
+  if rule = "topic pull" [ report "Expect a bent line: not pink." ]
+  if rule = "memory (several scales)" [ report "Expect alpha near 1 (pink band)." ]
+  if rule = "metastable topics" [ report "Expect a bend: 1.0 short, 0.7 long." ]
+  if rule = "custom mix" [ report "Check alpha-short against alpha-long." ]
+  report ""
+end
+
+;; the named rules set the weights (and, for metastable topics, the topic settings)
+to apply-rule
+  if rule = "independent jumps" [ set align 0 set topic-pull 1 set memory 0 set topic-mode "fixed" ]
+  if rule = "drift" [ set align 0 set topic-pull 0 set memory 0 set topic-mode "fixed" ]
+  if rule = "align" [ set align 0.2 set topic-pull 0 set memory 0 set topic-mode "fixed" ]
+  if rule = "topic pull" [ set align 0 set topic-pull 0.2 set memory 0 set topic-mode "fixed" ]
+  if rule = "memory (several scales)" [ set align 0 set topic-pull 0 set memory 1 set topic-mode "fixed" ]
+  if rule = "metastable topics" [
+    set align 0 set topic-pull 0.3 set memory 0
+    set topic-mode "hops, long tails" set tail 1.5 set mean-dwell 20 set jump-size 10
+  ]
+end
+
+;; ---------------------------------------------------------------- go
+
+to go
+  if source = "transcript" [ go-transcript stop ]
+  if turn-no >= turns [
+    measure-with-null
+    stop
+  ]
+  take-turn
+  if animate? [
+    draw
+    if turn-no mod 32 = 0 and turn-no >= 64 [ measure-quick plot-dfa ]
+  ]
+  tick
+end
+
+;; one whole conversation and its measure, for BehaviorSpace (one step)
+to run-conversation
+  ifelse source = "transcript" [
+    set series pending
+    set turn-no length pending
+  ] [
+    repeat turns - turn-no [ take-turn ]
+  ]
+  measure-with-null
+end
+
+;; transcript mode: one distance per tick, then the measure
+to go-transcript
+  if turn-no >= length pending [
+    measure-with-null
+    stop
+  ]
+  set series lput item turn-no pending series
+  set turn-no turn-no + 1
+  if animate? [
+    set-current-plot "Distance between turns"
+    plot last series
+    draw-transcript
+    if turn-no mod 32 = 0 and turn-no >= 64 [ measure-quick plot-dfa ]
+  ]
+  tick
+end
+
+to take-turn
+  make-scales   ;; so that `scales` and `theme-size` can be changed during a run
+  ;; 1. the topic hops when its dwell runs out
+  if topic-mode != "fixed" [
+    set dwell-left dwell-left - 1
+    if dwell-left <= 0 [
+      set topic-x topic-x + jump-size * random-normal 0 1
+      set topic-y topic-y + jump-size * random-normal 0 1
+      set dwell-left next-dwell
+    ]
+  ]
+  ;; 2. and 3. the speaker's themes and turn noise, inside the hook
+  ;; the turn before this one (with two speakers: always the partner's)
+  let other-one previous
+  let qx [mx] of other-one
+  let qy [my] of other-one
+  ask current [
+    let p next-turn-position
+    let ox mx
+    let oy my
+    set mx item 0 p
+    set my item 1 p
+    set prev-x ox
+    set prev-y oy
+    ;; with two speakers in turn, `spoke?` is true exactly when turn-no >= 2 (the earlier test)
+    if spoke? [ set own-steps lput (distance-between mx my ox oy) own-steps ]
+    set spoke? true
+    set series lput (distance-between mx my qx qy) series
+    set turn-log lput (list (position self speaker-list) mx my topic-x topic-y) turn-log
+  ]
+  set turn-no turn-no + 1
+  if animate? [ set-current-plot "Distance between turns" plot last series ]
+  set previous current
+  set current next-in-order
+end
+
+;; who speaks next. Two speakers alternate. With more, `turn-order` decides: "fixed round"
+;; (A, B, C, ..., A, ...; no random number) or "random next speaker" (any speaker but the one who
+;; just spoke, equally likely: one `random` per turn, drawn only in that branch, after the turn's
+;; other draws). With two speakers the branch is never taken: the next is always the other one.
+to-report next-in-order
+  let n length speaker-list
+  if n > 2 and turn-order = "random next speaker" [
+    report item (random (n - 1)) (remove current speaker-list)
+  ]
+  report item ((position current speaker-list + 1) mod n) speaker-list
+end
+
+;; THE HOOK. Speaker context. Reports (list x y), the speaker's next utterance.
+;; p' = p + align (q - p) + topic-pull (T - p) + memory (G - p) + noise e
+;; q: the partner's last utterance (the turn just before: with more than two speakers, whoever
+;; spoke it); T: the topic; G = T + h1 + ... + hK, the speaker's interests.
+;; Random draws, in order: the themes (k = 1..K, x then y; only when memory > 0), then e (x, y).
+to-report next-turn-position
+  let partner previous
+  let qx [mx] of partner
+  let qy [my] of partner
+  let gx topic-x
+  let gy topic-y
+  if memory > 0 [
+    ;; themes switched on (or rescaled) during a run start from 0, without a draw
+    if length hx != scales [ set hx n-values scales [ 0 ] set hy n-values scales [ 0 ] ]
+    let k 0
+    let nx []
+    let ny []
+    repeat scales [
+      let phi item k phis
+      let g item k gains
+      let vx phi * item k hx + g * random-normal 0 1
+      let vy phi * item k hy + g * random-normal 0 1
+      set nx lput vx nx
+      set ny lput vy ny
+      set gx gx + vx
+      set gy gy + vy
+      set k k + 1
+    ]
+    set hx nx
+    set hy ny
+  ]
+  let ex random-normal 0 1
+  let ey random-normal 0 1
+  report (list
+    (mx + align * (qx - mx) + topic-pull * (topic-x - mx) + memory * (gx - mx) + noise * ex)
+    (my + align * (qy - my) + topic-pull * (topic-y - my) + memory * (gy - my) + noise * ey))
+end
+
+to-report distance-between [x1 y1 x2 y2]
+  let gap-x x1 - x2
+  let gap-y y1 - y2
+  report sqrt (gap-x * gap-x + gap-y * gap-y)
+end
+
+;; turns until the next topic hop: one `random-float` per dwell
+to-report next-dwell
+  let u 1 - random-float 1     ;; in (0, 1]
+  if topic-mode = "hops, even timing" [
+    ;; geometric, mean `mean-dwell`
+    report max (list 1 ceiling (ln u / ln (1 - 1 / mean-dwell)))
+  ]
+  ;; Pareto with tail exponent `tail`, scaled to mean `mean-dwell` before rounding up
+  let d-min mean-dwell * (tail - 1) / tail
+  report max (list 1 ceiling (d-min * u ^ (-1 / tail)))
+end
+
+;; ---------------------------------------------------------------- the measure
+
+to measure-quick
+  if length series < 16 [ stop ]
+  set fluct dfa-fluctuations series
+  let top length series / 4
+  set alpha dfa-fit fluct 4 top
+  set alpha-short dfa-fit fluct 4 16
+  set alpha-long dfa-fit fluct 16 top
+end
+
+;; the shuffle null runs inside with-local-randomness after random-seed (seed-used + 1):
+;; it leaves the model's generator as it was (see dfa.nls)
+to measure-with-null
+  if length series < 16 [ stop ]
+  measure-quick
+  ifelse shuffles >= 2 [
+    set null-alphas dfa-shuffle-alphas series shuffles null-seed
+    let sd dfa-in-order-sd null-alphas
+    set shuffle-score ifelse-value sd = 0 [ 0 ] [ (alpha - dfa-in-order-mean null-alphas) / sd ]
+  ] [ set null-alphas [] set shuffle-score 0 ]
+  if animate? [ plot-dfa plot-null ]
+end
+
+to-report null-seed
+  report seed-used + 1
+end
+
+;; for experiment E5: each speaker's own series, scored against its own shuffles
+to-report own-score [s]
+  let xs [own-steps] of s
+  if length xs < 16 [ report 0 ]
+  report dfa-shuffle-score xs shuffles (null-seed + 1 + position s speaker-list)   ;; A: + 1, B: + 2, as before
+end
+
+;; SECONDARY MEASURE (added after E1; design note, amendment A8). The measured series counts
+;; every turn twice (once as the end of a distance, once as the start of the next), which adds
+;; short-range correlation by construction. Taking every second distance (B's reply to A, then
+;; the next reply to A, ...) uses each turn once: N / 2 values, no overlap.
+to-report paired-series
+  let out []
+  let i 1
+  while [i < length series] [
+    set out lput item i series out
+    set i i + 2
+  ]
+  report out
+end
+
+;; (list alpha alpha-short alpha-long shuffle-score) of the paired series; the null seeded seed + 4
+to-report paired-measure
+  let xs paired-series
+  if length xs < 16 [ report (list 0 0 0 0) ]
+  report lput (dfa-shuffle-score xs shuffles (null-seed + 3)) dfa-summary xs
+end
+
+to-report color-word
+  if alpha = 0 [ report "-" ]
+  if alpha < 0.75 [ report "whitish" ]
+  if alpha <= 1.25 [ report "pinkish" ]
+  report "reddish"
+end
+
+;; the pink test of the design note: all three
+to-report pink?
+  report alpha >= 0.8 and alpha <= 1.2 and abs (alpha-long - alpha-short) <= 0.2 and shuffle-score > 1.96
+end
+
+;; the end-of-run probe of the generator
+to-report probe
+  report (list random-float 1 random-float 1 random 1000000)
+end
+
+;; ---------------------------------------------------------------- known colors and validation
+
+;; run the DFA on a series of known color (local randomness: the model's run is not touched)
+to try-known-color
+  let xs []
+  with-local-randomness [
+    random-seed seed
+    if known-color = "white noise" [ set xs dfa-white-noise turns ]
+    if known-color = "random walk" [ set xs dfa-random-walk turns ]
+    if known-color = "fGn, H = 0.75" [ set xs dfa-fgn turns 0.75 ]
+  ]
+  set series xs
+  set turn-no length xs
+  clear-plot-named "Distance between turns"
+  set-current-plot "Distance between turns"
+  foreach xs [ v -> plot v ]
+  measure-with-null
+  plot-dfa
+  plot-null
+  print (word known-color ", " length xs " values, seed " seed ": alpha " precision alpha 3
+    " (short " precision alpha-short 3 ", long " precision alpha-long 3 "), shuffle score " precision shuffle-score 2)
+end
+
+to clear-plot-named [plot-title]
+  set-current-plot plot-title
+  clear-plot
+end
+
+;; the validation series V1 to V3: seed s, a fresh generator per kind
+to-report validation-series [series-kind s n-len]
+  let xs []
+  with-local-randomness [
+    random-seed s
+    if series-kind = "white" [ set xs dfa-white-noise n-len ]
+    if series-kind = "walk" [ set xs dfa-random-walk n-len ]
+    if series-kind = "fgn75" [ set xs dfa-fgn n-len 0.75 ]
+  ]
+  report xs
+end
+
+;; alphas of one kind for seeds 101..120
+to-report validation-alphas [series-kind n-len]
+  report map [ s -> dfa-alpha validation-series series-kind s n-len ] n-values 20 [ i -> 101 + i ]
+end
+
+;; V4: shuffle scores of white noise for seeds 101..120, the null seeded s + 1
+to-report validation-white-scores [n-len k]
+  report map [ s -> dfa-shuffle-score (validation-series "white" s n-len) k (s + 1) ] n-values 20 [ i -> 101 + i ]
+end
+
+to-report count-in [xs lo hi]
+  report length filter [ v -> v >= lo and v <= hi ] xs
+end
+
+to validate-dfa
+  print "Validating the DFA on series of known color (seeds 101 to 120, 512 values):"
+  let w validation-alphas "white" 512
+  print (word "  V1 white noise, alpha in [0.40, 0.60]: " count-in w 0.40 0.60 " of 20 (needs 19)")
+  let r validation-alphas "walk" 512
+  print (word "  V2 random walk, alpha in [1.35, 1.65]: " count-in r 1.35 1.65 " of 20 (needs 19)")
+  let f validation-alphas "fgn75" 512
+  print (word "  V3 fGn H = 0.75, alpha in [0.65, 0.85]: " count-in f 0.65 0.85 " of 20 (needs 19)")
+  let z validation-white-scores 512 shuffles
+  print (word "  V4 white noise, shuffle score in [-1.96, 1.96] (" shuffles " shuffles): " count-in z -1.96 1.96 " of 20 (needs 18)")
+end
+
+;; ---------------------------------------------------------------- drawing (changes no result)
+;;
+;; THE WORLD: three panels, read map, then signal, then color.
+;;   1. Map of meanings (patches x 0..51, y 14..49): each turn a speech bubble, the topic a pin,
+;;      each speaker's interest point a ring (memory rule), the measured gap a labeled ruler.
+;;      Fixed scale: the scale only doubles when the pair no longer fits, and the map re-centers
+;;      in one jump when a speaker leaves its middle.
+;;   2. The signal (x 0..51, y 0..12): one bar per turn, the newest on the right.
+;;   3. Its color (x 53..79): a white-pink-brown bar with this run's alpha, alpha-short, alpha-long.
+;; NUMBER-NEUTRAL: every procedure below runs its agent work inside `with-local-randomness`, sets
+;; only drawing globals (cam-x, cam-y, cam-scale, strip-top, world-ready?, drawer), and reads the
+;; model's state without changing it. tests/test_neutral.py checks this statically.
+;; Each bubble keeps the numbers of its turn (right-click it and choose inspect): `turn`,
+;; `said-by`, its place `mx` `my`, `gap` (the measured distance), `to-topic`, `to-interest`, and
+;; how far each term of the rule moved it (`step`, `pull-partner`, `pull-topic`, `pull-interest`,
+;; `noise-step`), all computed from values the turn already used, with no random numbers.
+
+to-report map-x [x]
+  report 25.5 + (x - cam-x) / cam-scale
+end
+to-report map-y [y]
+  report 31.5 + (y - cam-y) / cam-scale
+end
+to-report on-map? [px py]
+  report px >= 0 and px <= 51 and py >= 16 and py <= 47
+end
+
+;; paint the panels and make the fixed labels, once per setup (inside local randomness)
+to setup-world
+  with-local-randomness [
+    ask patches [
+      set pcolor ifelse-value pxcor = 52 or (pycor = 13 and pxcor < 52) [ [70 70 76] ]
+        [ ifelse-value pxcor > 52 [ [30 30 34] ] [ ifelse-value pycor > 13 [ [26 30 38] ] [ [34 34 38] ] ] ]
+    ]
+    ;; the color bar: alpha 0.25 at pycor 3 up to 1.75 at pycor 46
+    ask patches with [pxcor >= 64 and pxcor <= 67 and pycor >= 3 and pycor <= 46] [
+      set pcolor color-of-alpha (0.25 + 1.5 * (pycor - 3) / 43)
+    ]
+    make-label 51.4 48.6 "1. MAP OF MEANINGS (not sound): each bubble is one turn" [220 220 220] "fixed"
+    make-label 51.4 12.4 "2. THE SIGNAL: one bar per turn, newest at right" [220 220 220] "fixed"
+    make-label 79.4 48.6 "3. ITS COLOR (DFA)" [220 220 220] "fixed"
+    foreach (list (list 0.5 "white 0.5" "slope 0") (list 1.0 "pink 1.0" "slope -1") (list 1.5 "brown 1.5" "slope -2")) [ r ->
+      make-label 63.4 (alpha-y item 0 r + 0.5) item 1 r [230 230 230] "fixed"
+      make-label 63.4 (alpha-y item 0 r - 0.9) item 2 r [160 160 160] "fixed"
+    ]
+    foreach ["alpha" "alpha-short" "alpha-long"] [ nm ->
+      create-markers 1 [ set shape "default" set heading 270 set color white set size 1.6 set name nm hide-turtle ]
+    ]
+    create-labelers 1 [ set shape "blank" set pen-size 6 set drawer self set kind "drawer" ]
+    let k 0
+    repeat length speaker-list [
+      create-rings 1 [ set shape "ring" set size 1.8 set owner k hide-turtle ]
+      set k k + 1
+    ]
+    ask speakers [ set shape "circle" set size 0.7 ]
+    ask topic-marks [ set shape "flag" set size 2 set color [190 190 190] set label "topic" set label-color [190 190 190] ]
+    set strip-top 0.5
+    set world-ready? true
+  ]
+end
+
+to make-label [x y txt c what]
+  with-local-randomness [
+    create-labelers 1 [ set shape "blank" setxy x y set label txt set label-color c set kind what ]
+  ]
+end
+
+to-report alpha-y [a]
+  report 3 + 43 * (a - 0.25) / 1.5
+end
+
+;; white (0.5) to pink (1.0) to brown (1.5), as an RGB list
+to-report color-of-alpha [a]
+  let w [236 236 236]
+  let p [232 120 160]
+  let b [139 90 43]
+  if a <= 0.5 [ report w ]
+  if a <= 1.0 [ report mix-rgb w p ((a - 0.5) / 0.5) ]
+  if a <= 1.5 [ report mix-rgb p b ((a - 1.0) / 0.5) ]
+  report b
+end
+
+to-report mix-rgb [c1 c2 f]
+  report (map [ [u v] -> round (u + (v - u) * f) ] c1 c2)
+end
+
+to-report speaker-rgb [k]   ;; k: 0 for A, 1 for B, 2 for C, ...
+  report item (k mod 6) [ [241 106 21] [57 172 169] [168 120 220] [228 190 40] [90 160 235] [235 90 120] ]
+end
+
+to-report letter [k]
+  report item (k mod 6) ["A" "B" "C" "D" "E" "F"]
+end
+
+to draw
+  with-local-randomness [
+    if world-ready? != true [ setup-world ]
+    if turn-no > 0 [ add-bubble ]
+    ask bubbles [ set age age + 1 ]
+    ask bubbles with [age > 20] [ die ]
+    fit-map
+    ;; turns, speakers, topic and interest rings on the map, hidden when off the map
+    ask bubbles [
+      show-on-map mx my
+      set color lput (round (255 * (1 - age / 24))) speaker-rgb speaker-k
+      set size ifelse-value age = 1 [ 4.5 ] [ 3.5 ]
+      set label ifelse-value age = 1 [ (word said-by ", turn " turn) ] [ "" ]
+    ]
+    ask speakers [ show-on-map mx my set color speaker-rgb position self speaker-list ]
+    ask topic-marks [ show-on-map topic-x topic-y ]
+    let k 0
+    foreach speaker-list [ s ->
+      let g interest-of s
+      ask rings with [owner = k] [
+        set mx item 0 g
+        set my item 1 g
+        set color speaker-rgb k
+        set label (word letter k "'s interests")
+        set label-color speaker-rgb k
+        ifelse memory > 0 [ show-on-map mx my ] [ hide-turtle ]
+      ]
+      set k k + 1
+    ]
+    ;; the ruler: from the newest turn to the partner's last turn, labeled with the measured gap
+    ask links [ die ]
+    let newest one-of bubbles with [age = 1]
+    if newest != nobody [
+      let partner item [after-k] of newest speaker-list
+      if not [hidden?] of newest and not [hidden?] of partner [
+        ask newest [ create-ruler-with partner [
+          set color white set thickness 0.18
+          set label (word "gap " precision [gap] of myself 2) set label-color white
+        ] ]
+      ]
+    ]
+    ask rings with [not hidden?] [
+      let s item owner speaker-list
+      if not [hidden?] of s [ create-tether-with s [ set color lput 120 [color] of myself set thickness 0 ] ]
+    ]
+    draw-strip
+    draw-color-bar
+    draw-scale-bar
+  ]
+end
+
+;; the speaker's interest point G = T + h1 + ... + hK (the topic when memory is off)
+to-report interest-of [s]
+  let gx topic-x
+  let gy topic-y
+  foreach [hx] of s [ v -> set gx gx + v ]
+  foreach [hy] of s [ v -> set gy gy + v ]
+  report list gx gy
+end
+
+;; the bubble of the turn just taken, with the numbers of that turn
+to add-bubble
+  with-local-randomness [
+    let entry last turn-log                ;; (list speaker x y topic-x topic-y)
+    let k item 0 entry
+    let s item k speaker-list
+    ;; the turn before: its speaker (before the first turn, the last in the order)
+    let qk ifelse-value length turn-log >= 2 [ item 0 item (length turn-log - 2) turn-log ] [ length speaker-list - 1 ]
+    let q item qk speaker-list
+    let x item 1 entry
+    let y item 2 entry
+    let tx item 3 entry
+    let ty item 4 entry
+    let g interest-of s
+    let ox [prev-x] of s
+    let oy [prev-y] of s
+    let qx [mx] of q
+    let qy [my] of q
+    ;; the rule's terms: p' - p = align (q - p) + topic-pull (T - p) + memory (G - p) + noise e
+    let ax align * (qx - ox)
+    let ay align * (qy - oy)
+    let cx topic-pull * (tx - ox)
+    let cy topic-pull * (ty - oy)
+    let m-x memory * (item 0 g - ox)
+    let m-y memory * (item 1 g - oy)
+    create-bubbles 1 [
+      set shape "bubble"
+      set turn turn-no
+      set said-by letter k
+      set speaker-k k
+      set after letter qk
+      set after-k qk
+      set mx x
+      set my y
+      set gap last series
+      set to-topic distance-between x y tx ty
+      set to-interest distance-between x y item 0 g item 1 g
+      set step distance-between x y ox oy
+      set pull-partner distance-between ax ay 0 0
+      set pull-topic distance-between cx cy 0 0
+      set pull-interest distance-between m-x m-y 0 0
+      set noise-step distance-between (x - ox - ax - cx - m-x) (y - oy - ay - cy - m-y) 0 0
+      set label-color white
+      set age 0
+    ]
+  ]
+end
+
+;; fixed scale: double the scale (meaning units per patch) while the pair, the topic and the
+;; interest points do not fit; re-center in one jump when a speaker leaves the map's middle
+to fit-map
+  let places map [ s -> list [mx] of s [my] of s ] speaker-list
+  let cx 0
+  let cy 0
+  foreach places [ p -> set cx cx + item 0 p / length places set cy cy + item 1 p / length places ]
+  let pts lput (list topic-x topic-y) places
+  if memory > 0 [ set pts sentence pts map [ s -> interest-of s ] speaker-list ]
+  let reach 0
+  foreach pts [ p -> set reach max (list reach abs (item 0 p - cx) abs (item 1 p - cy)) ]
+  let moved? false
+  if cam-scale <= 0 or turn-no <= 1 [ set cam-scale 0.125 set moved? true ]
+  while [reach > 13 * cam-scale] [ set cam-scale cam-scale * 2 set moved? true ]
+  let off? false
+  foreach places [ p ->
+    if abs (map-x item 0 p - 25.5) > 15 or abs (map-y item 1 p - 31.5) > 10 [ set off? true ]
+  ]
+  if moved? or off? [ set cam-x cx set cam-y cy ]
+end
+
+to show-on-map [x y]
+  let px map-x x
+  let py map-y y
+  ifelse on-map? px py [ setxy px py show-turtle ] [ hide-turtle ]
+end
+
+;; the scale bar, bottom left of the map: 4 patches long
+to draw-scale-bar
+  with-local-randomness [
+    ask drawer [
+      pen-up setxy 1 15.4 pen-down set color white set pen-size 2 setxy 5 15.4 pen-up set pen-size 6
+    ]
+    ask labelers with [kind = "scale"] [ die ]
+    make-label 19 15.4 (word "= " (4 * cam-scale) " units of meaning") [200 200 200] "scale"
+  ]
+end
+
+;; the signal strip: the last 48 values of the series as bars, colored by who spoke
+to draw-strip
+  with-local-randomness [
+    clear-drawing
+    ask labelers with [kind = "strip"] [ die ]
+    let n min (list 48 length series)
+    if n > 0 [
+      let shown sublist series (length series - n) length series
+      let top max shown
+      if top > strip-top or top < strip-top / 4 [
+        set strip-top 0.5
+        while [strip-top < top] [ set strip-top strip-top * 2 ]
+      ]
+      let first-k length series - n
+      let i 0
+      ask drawer [
+        foreach shown [ v ->
+          let k first-k + i
+          set color lput (ifelse-value i = n - 1 [ 255 ] [ 200 ]) speaker-rgb bar-speaker k
+          pen-up setxy (51 - (n - 1 - i)) 0.6 pen-down
+          setxy xcor (0.6 + 10.6 * (min (list v strip-top)) / strip-top) pen-up
+          set i i + 1
+        ]
+      ]
+      make-strip-label 3.4 11.2 (word strip-top)
+      make-strip-label 3.4 0.8 "0"
+      make-strip-label 51.4 11.2 (word "newest: " precision last series 2)
+    ]
+  ]
+end
+
+to make-strip-label [x y txt]
+  make-label x y txt [190 190 190] "strip"
+end
+
+;; who spoke the turn that ended distance k (k from 0), as a place in the speaking order
+to-report bar-speaker [k]
+  if source = "transcript" [ report ifelse-value k + 1 < length kept-speakers [ item (k + 1) kept-speakers ] [ 0 ] ]
+  if k < length turn-log [ report item 0 item k turn-log ]
+  report k mod 2
+end
+
+;; the color bar's markers: this run's alpha, alpha-short and alpha-long, from the last measure
+to draw-color-bar
+  with-local-randomness [
+    ask labelers with [kind = "value"] [ die ]
+    ifelse length series < 128 or alpha-long = 0 [
+      ask markers [ hide-turtle ]
+      make-value-label 79.4 26 "needs 128+"
+      make-value-label 79.4 24.6 (word "turns (now " length series ")")
+    ] [
+      let vals (list alpha alpha-short alpha-long)
+      let ys map [ a -> alpha-y max (list 0.25 min (list 1.75 a)) ] vals
+      ;; label rows nudged apart so they never overlap
+      let order sort-by [ [i j] -> item i ys < item j ys ] [0 1 2]
+      let ly ys
+      foreach [1 2] [ r ->
+        let lo item (r - 1) order
+        let hi item r order
+        if item hi ly - item lo ly < 2.6 [ set ly replace-item hi ly (item lo ly + 2.6) ]
+      ]
+      let names ["alpha" "alpha-short" "alpha-long"]
+      let shorts ["alpha" "short" "long"]
+      let notes ["all scales" "4-16 turns" "16+ turns"]
+      foreach [0 1 2] [ i ->
+        ask markers with [name = item i names] [
+          setxy 68.6 item i ys
+          set size ifelse-value i = 0 [ 1.6 ] [ 1.1 ]
+          show-turtle
+        ]
+        make-value-label 79.4 (item i ly + 0.4) (word item i shorts " " precision item i vals 2)
+        make-value-label 79.4 (item i ly - 0.9) item i notes
+      ]
+      make-value-label 79.4 46.8 (word color-word ", updates every 32 turns")
+    ]
+  ]
+end
+
+to make-value-label [x y txt]
+  make-label x y txt [235 235 235] "value"
+end
+
+to plot-dfa
+  if empty? fluct [ stop ]
+  set-current-plot "DFA"
+  clear-plot
+  let x0 ln item 0 item 0 fluct
+  let y0 ln item 1 item 0 fluct
+  let x1 ln item 0 last fluct
+  foreach (list (list "white 0.5" 0.5) (list "pink 1.0" 1.0) (list "red 1.5" 1.5)) [ r ->
+    set-current-plot-pen item 0 r
+    plot-pen-up plotxy x0 y0 plot-pen-down plotxy x1 (y0 + item 1 r * (x1 - x0))
+  ]
+  set-current-plot-pen "F(n)"
+  foreach fluct [ p -> if item 1 p > 0 [ plotxy ln item 0 p ln item 1 p ] ]
+  plot-scales
+end
+
+;; "Color at each time scale": the slope of the DFA line over one octave of box sizes (n to 2n),
+;; drawn at the octave's middle, against log2 of the box size. Read from `fluct` with `dfa-fit`:
+;; no random numbers, and no global is set, so it changes no result.
+to plot-scales
+  if empty? fluct [ stop ]
+  set-current-plot "Color at each time scale"
+  clear-plot
+  let top item 0 last fluct
+  let x0 log (item 0 item 0 fluct) 2
+  let x1 log top 2
+  foreach (list (list "white 0.5" 0.5) (list "pink 1.0" 1.0) (list "red 1.5" 1.5)) [ r ->
+    set-current-plot-pen item 0 r
+    plot-pen-up plotxy x0 item 1 r plot-pen-down plotxy x1 item 1 r
+  ]
+  set-current-plot-pen "this run"
+  foreach fluct [ p ->
+    let n item 0 p
+    if 2 * n <= top [ plotxy ((log n 2) + 0.5) (dfa-fit fluct n (2 * n)) ]
+  ]
+end
+
+to plot-null
+  set-current-plot "Shuffle null"
+  clear-plot
+  if empty? null-alphas [ stop ]
+  set-current-plot-pen "shuffled"
+  set-plot-x-range precision (min (list alpha min null-alphas) - 0.1) 1 precision (max (list alpha max null-alphas) + 0.1) 1
+  set-histogram-num-bars 20
+  histogram null-alphas
+  set-current-plot-pen "this run"
+  plot-pen-up plotxy alpha 0 plot-pen-down plotxy alpha (length null-alphas / 4)
+end
+
+;; ---------------------------------------------------------------- the 3D view: "Meaning over time"
+;; Five zero-argument reporters, one entry per turn so far (turn i = point i), all the same length.
+;; They only read lists the run already keeps (`turn-log`, `series`; in transcript mode `turn-px`,
+;; `turn-py`, `pending`, `kept-texts`): no random numbers, no changes to the world, the globals or
+;; the plots. Before `setup`, or when the transcript failed to load, every one reports an empty list.
+;; Simulated speakers: the speakers' meaning positions at each turn. Transcript mode: the turns' places
+;; on the meaning map (`place-transcript`), turns 0 .. `turn-no` as the map shows them.
+
+;; how many turns the view shows; the mode is read from the data the run holds, not from `source`
+to-report view3d-n
+  if is-list? turn-log [ report length turn-log ]
+  if is-list? kept-speakers and is-list? kept-texts and is-list? turn-px and not empty? kept-speakers and length turn-px = length kept-speakers [
+    report min (list length kept-speakers (turn-no + 1))
+  ]
+  report 0
+end
+
+;; x: the first meaning axis of each turn
+to-report view3d-x
+  let n view3d-n
+  if is-list? turn-log [ report map [ en -> item 1 en ] turn-log ]
+  report sublist (ifelse-value n > 0 [ turn-px ] [ [] ]) 0 n
+end
+
+;; y: the second meaning axis of each turn
+to-report view3d-y
+  let n view3d-n
+  if is-list? turn-log [ report map [ en -> item 2 en ] turn-log ]
+  report sublist (ifelse-value n > 0 [ turn-py ] [ [] ]) 0 n
+end
+
+;; z: time, the turn's number from 1 (the same number the 2D bubbles show)
+to-report view3d-z
+  report n-values view3d-n [ i -> i + 1 ]
+end
+
+;; group: the speaker of each turn (A, B, ... or the transcript's names; the view gives each speaker a color)
+to-report view3d-group
+  let n view3d-n
+  if is-list? turn-log [ report map [ en -> letter item 0 en ] turn-log ]
+  report map [ k -> letter-or-name k ] sublist (ifelse-value n > 0 [ kept-speakers ] [ [] ]) 0 n
+end
+
+;; measure: what the model measured for each turn, the distance from the turn before (the first turn has
+;; none and reports 0)
+to-report view3d-measure
+  let n view3d-n
+  if is-list? turn-log [ report n-values n [ i -> item i series ] ]
+  report n-values n [ i -> ifelse-value i > 0 [ item (i - 1) pending ] [ 0 ] ]
+end
+
+;; label: the hover text. Simulated: "A, turn 5, gap 0.83". Transcript: "Socrates, turn 5: <the first
+;; 90 characters of the text>, gap 0.83" (the first turn has no gap)
+to-report view3d-label
+  let n view3d-n
+  if is-list? turn-log [
+    report n-values n [ i ->
+      (word (letter item 0 item i turn-log) ", turn " (i + 1) ", gap " (precision item i series 2))
+    ]
+  ]
+  report n-values n [ i ->
+    (word letter-or-name item i kept-speakers ", turn " (i + 1) ": " (view3d-snippet item i kept-texts)
+      ifelse-value i > 0 [ (word ", gap " precision item (i - 1) pending 2) ] [ "" ])
+  ]
+end
+
+;; a turn's text cut at about 90 characters
+to-report view3d-snippet [txt]
+  report ifelse-value length txt > 90 [ (word substring txt 0 89 "…") ] [ txt ]
+end
+]]></code>
+  <widgets>
+    <note x="10" y="10" backgroundDark="0" fontSize="12" width="310" markdown="false" height="80" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">START HERE: pick a rule, press setup, then go. Two speakers take turns in a space of meanings. Watch the DFA plot: a slope near 0.5 is white noise, 1 pink, 1.5 red.</note>
+    <button x="10" y="95" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="100" display="setup">setup</button>
+    <button x="115" y="95" height="40" disableUntilTicks="true" forever="true" kind="Observer" width="100" display="go">go</button>
+    <button x="220" y="95" height="40" disableUntilTicks="true" forever="false" kind="Observer" width="100" display="go 1 turn">ifelse source = "transcript" [ go-transcript ] [ if turn-no &lt; turns [ take-turn draw tick ] ]</button>
+    <note x="10" y="145" backgroundDark="0" fontSize="11" width="310" markdown="false" height="20" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">THE RULE (each one fills in the settings below)</note>
+    <chooser x="10" y="165" height="60" variable="rule" current="0" width="310" display="rule">
+      <choice type="string" value="independent jumps"></choice>
+      <choice type="string" value="drift"></choice>
+      <choice type="string" value="align"></choice>
+      <choice type="string" value="topic pull"></choice>
+      <choice type="string" value="memory (several scales)"></choice>
+      <choice type="string" value="metastable topics"></choice>
+      <choice type="string" value="custom mix"></choice>
+    </chooser>
+    <monitor x="10" precision="0" y="230" height="45" fontSize="10" width="310" display="what this rule does">rule-note</monitor>
+    <monitor x="10" precision="0" y="280" height="45" fontSize="10" width="310" display="what to expect">rule-expect</monitor>
+    <note x="10" y="335" backgroundDark="0" fontSize="11" width="310" markdown="false" height="20" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">WHO PULLS ON THE SPEAKER (weights; sum at most 1)</note>
+    <slider x="10" step="0.01" y="355" max="1" width="310" display="align" height="50" min="0" direction="Horizontal" default="0.0" variable="align"></slider>
+    <slider x="10" step="0.01" y="405" max="1" width="310" display="topic-pull" height="50" min="0" direction="Horizontal" default="1.0" variable="topic-pull"></slider>
+    <slider x="10" step="0.01" y="455" max="1" width="310" display="memory" height="50" min="0" direction="Horizontal" default="0.0" variable="memory"></slider>
+    <note x="10" y="515" backgroundDark="0" fontSize="11" width="310" markdown="false" height="20" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">MEMORY AND NOISE</note>
+    <slider x="10" step="1" y="535" max="5" width="150" display="scales" height="50" min="1" direction="Horizontal" default="4.0" variable="scales"></slider>
+    <slider x="170" step="0.1" y="535" max="10" width="150" display="theme-size" height="50" min="0" direction="Horizontal" default="3.0" variable="theme-size"></slider>
+    <slider x="10" step="0.05" y="590" max="5" width="310" display="noise" height="50" min="0" direction="Horizontal" default="1.0" variable="noise"></slider>
+    <note x="10" y="650" backgroundDark="0" fontSize="11" width="310" markdown="false" height="20" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">THE TOPIC (does the conversation change subject?)</note>
+    <chooser x="10" y="670" height="60" variable="topic-mode" current="0" width="310" display="topic-mode">
+      <choice type="string" value="fixed"></choice>
+      <choice type="string" value="hops, even timing"></choice>
+      <choice type="string" value="hops, long tails"></choice>
+    </chooser>
+    <slider x="10" step="1" y="735" max="100" width="150" display="mean-dwell" height="50" min="2" direction="Horizontal" default="20.0" variable="mean-dwell" units="turns"></slider>
+    <slider x="170" step="0.05" y="735" max="1.95" width="150" display="tail" height="50" min="1.05" direction="Horizontal" default="1.5" variable="tail"></slider>
+    <slider x="10" step="0.5" y="790" max="30" width="150" display="jump-size" height="50" min="0" direction="Horizontal" default="10.0" variable="jump-size"></slider>
+    <switch x="170" y="795" height="40" on="true" variable="animate?" width="150" display="animate?"></switch>
+    <view x="330" wrappingAllowedX="false" y="10" frameRate="30.0" minPycor="0" height="450" showTickCounter="true" patchSize="9.0" fontSize="10" wrappingAllowedY="false" width="720" tickCounterLabel="turns" maxPycor="49" updateMode="1" maxPxcor="79" minPxcor="0"></view>
+    <note x="330" y="465" backgroundDark="0" fontSize="11" width="720" markdown="false" height="50" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">THE WORLD, read left to right. 1. Map of meanings (not sound): each bubble is a turn (orange A, teal B), the pin is the topic, a ring is a speaker's own interests (memory rule), and the white ruler is the gap the model measures. 2. The signal: that gap, one bar per turn. 3. Its color: alpha on a white-pink-brown bar. Right-click a bubble and inspect it for that turn's numbers.</note>
+    <note x="330" y="520" backgroundDark="0" fontSize="11" width="429" markdown="false" height="20" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">RUN AND MEASURE</note>
+    <slider x="330" step="16" y="540" max="2048" width="210" display="turns" height="50" min="64" direction="Horizontal" default="512.0" variable="turns"></slider>
+    <slider x="549" step="10" y="540" max="1000" width="210" display="shuffles" height="50" min="0" direction="Horizontal" default="100.0" variable="shuffles"></slider>
+    <input x="330" y="595" height="60" variable="seed" multiline="false" width="140" type="number">42</input>
+    <switch x="475" y="605" height="40" on="true" variable="fixed-seed?" width="140" display="fixed-seed?"></switch>
+    <button x="620" y="605" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="139" display="measure now">measure-with-null</button>
+    <chooser x="330" y="660" height="60" variable="known-color" current="0" width="210" display="known-color">
+      <choice type="string" value="white noise"></choice>
+      <choice type="string" value="random walk"></choice>
+      <choice type="string" value="fGn, H = 0.75"></choice>
+    </chooser>
+    <button x="549" y="660" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="105" display="try it">try-known-color</button>
+    <button x="659" y="660" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="100" display="validate DFA">validate-dfa</button>
+    <note x="330" y="725" backgroundDark="0" fontSize="11" width="429" markdown="false" height="45" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">"try it" runs the DFA on a series of known color; "validate DFA" runs the checks of the Info (20 seeds each; it takes a little while) and prints the counts in the Command Center.</note>
+    <plot x="1060" autoPlotX="true" yMax="1.0" autoPlotY="true" yAxis="distance" y="10" xMin="0.0" height="170" legend="false" xMax="10.0" yMin="0.0" width="360" xAxis="turn" display="Distance between turns">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="distance" color="-12171706" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+    </plot>
+    <plot x="1060" autoPlotX="true" yMax="1.0" autoPlotY="true" yAxis="ln F(n)" y="185" xMin="0.0" height="230" legend="true" xMax="10.0" yMin="0.0" width="360" xAxis="ln n (box size)" display="DFA">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="white 0.5" color="-5592406" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="pink 1.0" color="-1541984" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="red 1.5" color="-3659736" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="2" display="F(n)" color="-15461356" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+    </plot>
+    <plot x="1060" autoPlotX="true" yMax="1.0" autoPlotY="true" yAxis="count" y="420" xMin="0.0" height="170" legend="true" xMax="10.0" yMin="0.0" width="360" xAxis="alpha" display="Shuffle null">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="1" display="shuffled" color="-6908226" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="this run" color="-1541984" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+    </plot>
+    <plot x="770" autoPlotX="true" yMax="2.0" autoPlotY="true" yAxis="local slope" y="520" xMin="2.0" height="200" legend="true" xMax="7.0" yMin="0.0" width="280" xAxis="log2 time scale (2 = 4 turns, 7 = 128)" display="Color at each time scale">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="white 0.5" color="-5592406" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="pink 1.0" color="-1541984" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="red 1.5" color="-3659736" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+      <pen interval="1.0" mode="0" display="this run" color="-15461356" legend="true">
+        <setup></setup>
+        <update></update>
+      </pen>
+    </plot>
+    <note x="770" y="725" backgroundDark="0" fontSize="11" width="280" markdown="false" height="60" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">COLOR AT EACH TIME SCALE: the DFA slope over one doubling of the time scale, short (left) to long. Pink stays near 1 all the way; a bent line slides between colors.</note>
+    <monitor x="1060" precision="3" y="595" height="60" fontSize="11" width="85" display="alpha">alpha</monitor>
+    <monitor x="1150" precision="3" y="595" height="60" fontSize="11" width="85" display="alpha-short">alpha-short</monitor>
+    <monitor x="1240" precision="3" y="595" height="60" fontSize="11" width="85" display="alpha-long">alpha-long</monitor>
+    <monitor x="1330" precision="2" y="595" height="60" fontSize="11" width="90" display="shuffle score">shuffle-score</monitor>
+    <monitor x="1060" precision="0" y="660" height="60" fontSize="11" width="85" display="color">color-word</monitor>
+    <monitor x="1150" precision="0" y="660" height="60" fontSize="11" width="85" display="turn">turn-no</monitor>
+    <note x="1240" y="660" backgroundDark="0" fontSize="11" width="180" markdown="false" height="75" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">TRY: drift, then align, then memory. Turn noise up and watch the DFA line flatten toward 0.5.</note>
+    <note x="10" y="845" backgroundDark="0" fontSize="11" width="310" markdown="false" height="20" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">HOW MANY SPEAKERS (2 is the study's case)</note>
+    <slider x="10" step="1" y="865" max="6" width="150" display="n-speakers" height="50" min="2" direction="Horizontal" default="2.0" variable="n-speakers"></slider>
+    <chooser x="170" y="865" height="60" variable="turn-order" current="0" width="150" display="turn-order">
+      <choice type="string" value="fixed round"></choice>
+      <choice type="string" value="random next speaker"></choice>
+    </chooser>
+    <note x="10" y="950" backgroundDark="0" fontSize="11" width="1130" markdown="false" height="35" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">TRY IT ON A REAL CONVERSATION: set source to transcript, give a CSV file (speaker,text per row; see the Info), then setup and go. Speakers come from the speaker column, any number, each colored automatically (n-speakers does not apply). A sample ships: Plato's Euthyphro. Your file is read only on your computer.</note>
+    <chooser x="10" y="990" height="60" variable="source" current="0" width="200" display="source">
+      <choice type="string" value="simulated speakers"></choice>
+      <choice type="string" value="transcript"></choice>
+    </chooser>
+    <input x="220" y="990" height="60" variable="transcript-file" multiline="false" width="330" type="string">data/sample-euthyphro.csv</input>
+    <button x="560" y="1000" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="120" display="choose a file">let f user-file if f != false [ set transcript-file f ]</button>
+    <chooser x="690" y="990" height="60" variable="distance-from" current="0" width="200" display="distance-from">
+      <choice type="string" value="word overlap"></choice>
+      <choice type="string" value="my embeddings"></choice>
+    </chooser>
+    <input x="900" y="990" height="60" variable="embeddings-file" multiline="false" width="250" type="string"></input>
+    <monitor x="10" precision="0" y="1060" height="60" fontSize="11" width="120" display="turns read">transcript-turns</monitor>
+    <monitor x="135" precision="0" y="1060" height="60" fontSize="11" width="150" display="skipped (no words)">skipped-turns</monitor>
+    <monitor x="290" precision="0" y="1060" height="60" fontSize="11" width="390" display="speakers (A, B, ...)">speaker-names</monitor>
+    <note x="690" y="1060" backgroundDark="0" fontSize="11" width="460" markdown="false" height="60" textColorDark="-1" textColorLight="-16777216" backgroundLight="0">Word overlap compares the words two turns share: much cruder than the meaning space of the paper. For meaning, give your own embeddings (one row per turn: turn,v1,v2,...) and choose my embeddings.</note>
+  </widgets>
+  <info><![CDATA[## What is pink noise?
+
+**Pink noise, also called 1/f noise, is a signal whose power falls off as one over frequency.**
+
+![Three series, white, pink, and brown noise, each beside its power spectrum on log-log axes (slopes 0, -1, and -2) and its power summed over each octave. The animation steps through the octaves from slow to fast and draws in black the part of each series that lives in that octave: it grows for white, stays the same size for pink, and shrinks for brown. Drawn with Python (numpy and matplotlib); the three series are made for the picture with a fixed seed and are not model runs.](file:info/pink-noise-explained.gif)
+
+*White, pink, and brown noise, made from one fixed seed (20261117) for this picture. Pink is the one whose power per octave stays level.*
+
+Take any wiggling series of numbers and split it into slow and fast wiggles. How much power sits at each frequency `f` is its **power spectrum**, `S(f)`. For pink noise:
+
+![latex: S(f) = \frac{C}{f^{\beta}}, \quad \beta \approx 1](file:info/eq-pink-spectrum.png)
+
+```
+S(f) = C / f      (more generally, C / f^beta, with beta close to 1)
+```
+
+Halve the frequency and the power doubles. Every octave (every doubling of frequency) carries the same power, so there is structure at every time scale at once: quick wiggles riding on slower swells riding on slower drifts, with no one scale in charge.
+
+It sits between two other colors:
+
+<table>
+<tr><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">Color</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">Spectrum</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">DFA alpha</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">What the series looks like</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">Heard as a sound</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">In this model's conversations</th></tr>
+<tr><td style="background-color:#f2f2f2; color:#1a1a1a; padding:4px 8px;"><b>White</b></td><td style="background-color:#f2f2f2; color:#1a1a1a; padding:4px 8px;">power as 1, the same at every frequency (beta 0, slope 0)</td><td style="background-color:#f2f2f2; color:#1a1a1a; padding:4px 8px;">0.5</td><td style="background-color:#f2f2f2; color:#1a1a1a; padding:4px 8px;">jitter with no memory: each value has nothing to do with the last</td><td style="background-color:#f2f2f2; color:#1a1a1a; padding:4px 8px;">a hiss, like radio static</td><td style="background-color:#f2f2f2; color:#1a1a1a; padding:4px 8px;">how far a turn moves says nothing about how far the next one will</td></tr>
+<tr><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;"><b>Pink</b></td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">power as 1/f (beta 1, slope -1)</td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">1.0</td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">quick wiggles on slow swells on slower drifts; every octave carries the same power</td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">softer, like steady rain</td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">close turns and big shifts come in runs, at every time scale at once</td></tr>
+<tr><td style="background-color:#e3c9ad; color:#2e1a08; padding:4px 8px;"><b>Brown</b> (also red or Brownian)</td><td style="background-color:#e3c9ad; color:#2e1a08; padding:4px 8px;">power as 1/f squared (beta 2, slope -2)</td><td style="background-color:#e3c9ad; color:#2e1a08; padding:4px 8px;">1.5</td><td style="background-color:#e3c9ad; color:#2e1a08; padding:4px 8px;">a random walk: it wanders and does not come back</td><td style="background-color:#e3c9ad; color:#2e1a08; padding:4px 8px;">a deep rumble, like distant surf</td><td style="background-color:#e3c9ad; color:#2e1a08; padding:4px 8px;">the gap between the speakers drifts and does not return</td></tr>
+</table>
+
+The slope is the slope of the spectrum when both axes are logarithmic, as in the picture above. The names borrow from light: white light has every color in equal measure, and pink and red lean toward the slow end. The model and the Info call the third color red, as the DFA literature often does; brown and red are the same color of noise.
+
+**Where the idea comes from.** J. B. Johnson (1925) first reported a noise in vacuum tubes that grew stronger toward low frequencies, which he called the "flicker effect": the first 1/f noise. Voss and Clarke (1975) found 1/f spectra in the loudness of music and speech, a signal of sound. Hausdorff and Peng (1996) showed that adding up several processes, each running at its own time scale, gives 1/f noise, which is one reason it turns up so often in living systems. The full references are at the end.
+
+## What is it?
+
+**Two speakers, one conversation, and the color of its noise.**
+
+![Two heads in profile, A in orange on the left and B in teal on the right, taking turns; sound waves travel from the speaker to the listener. Under them a bar is added at each turn: how far that turn's meaning lands from the turn before. The bars are the first 12 values of the memory (several scales) rule, seed 5. Drawn with matplotlib; the bars are from a run of the model in NetLogo 7.0.4.](file:info/two-speakers.gif)
+
+*The sound carries the words; the signal the model measures is the row of bars. Bars: the first 12 turns of the "memory (several scales)" rule, seed 5, default settings.*
+
+**Meaning, not sound.** The noise in this model is not in the voices. Nothing here is loud or quiet, high or low. The signal is a list of numbers, one per turn: how far each turn's meaning lands from the turn before it. Its color is the color of that list. "Pink noise" is only the name of the pattern, borrowed from acoustics.
+
+Two speakers take turns. Each turn is a point in a space of meanings, and the model records how far each turn lands from the turn before it. That series of distances has a color: white, pink, or red, as above. The model asks a plain question: **which rules of interaction make the series white, pink, or red?**
+
+It measures the color with detrended fluctuation analysis (DFA), which gives one number, `alpha`: about 0.5 for white, 1.0 for pink, and 1.5 for red. For this kind of series `alpha` = (`beta` + 1) / 2.
+
+The model is **inspired by** O'Nell, Sanchez, and Finn (2026), a study of real conversations. They turned every turn of more than a thousand recorded conversations into a point in a high-dimensional space of meanings, took the distance between adjacent turns, and measured the color of that series with DFA. Most conversations came out pinker than white noise, and pinker conversations went with more enjoyment and connection. They also compared each conversation with shuffled copies of itself (a "pink noise robustness" score).
+
+That paper has **no agent-based model** and proposes no mechanism. The speakers and their rules here are new. What is taken from the paper is the measure: the distance between adjacent turns, DFA, and the shuffle null. No data or code from the paper was used.
+
+<!--jump: How it works | #How it works-->
+<!--jump: More than two speakers | #More than two speakers-->
+<!--jump: Assumptions | #Assumptions-->
+<!--jump: What is measured | #What is measured-->
+<!--jump: How to use it | #How to use it-->
+<!--jump: Things to notice | #Things to notice-->
+<!--jump: What was found | #What was found-->
+<!--jump: Is the measure right? | #Is the measure right?-->
+<!--jump: Try it on a real conversation | #Try it on a real conversation-->
+<!--jump: Things to try | #Things to try-->
+<!--jump: Extending the model | #Extending the model-->
+<!--jump: NetLogo features | #NetLogo features-->
+<!--jump: How to cite | #How to cite-->
+<!--jump: Credits and references | #Credits and references-->
+
+## How it works
+
+**The space.** Each speaker has a position in a flat, endless 2D plane of meanings. Two dimensions are the fewest in which "move toward my partner" and "move back to the topic" are different moves, and they can be drawn. There are no walls, so a drifting conversation is never bounced back.
+
+**Turns.** A and B alternate. On its turn the speaker moves to a new point, its utterance; the other stays where its last turn put it. The measured distance is from this turn to the last one, so it is **the distance between the two speakers** right after one of them speaks.
+
+**The rule.** The speaker at `p` moves to
+
+![latex: p' = p + \mathrm{align}\\,(q - p) + \mathrm{topic\text{-}pull}\\,(T - p) + \mathrm{memory}\\,(G - p) + \mathrm{noise}\\; e](file:info/eq-pink-rule.png)
+
+```
+p' = p + align (q - p) + topic-pull (T - p) + memory (G - p) + noise e
+```
+
+- `q` is the partner's last utterance, so `align` pulls toward the partner.
+
+- `T` is the topic, so `topic-pull` pulls back to the subject.
+
+- `G` is the speaker's own interests: the topic plus a few private **themes**, each drifting at its own pace (2, 8, 32, 128, and 512 turns; `scales` says how many). `memory` pulls toward them.
+
+- `e` is random noise, sized by `noise`.
+
+**The topic** can stay put or **hop**. A hop is a sudden jump of the topic `T` to a new place in the plane; from then on both speakers are pulled toward the new place instead of the old one.
+
+- With "hops, even timing" a hop is equally likely on any turn.
+
+- With "hops, long tails" most topics last a short while but a few last a very long time (a Pareto distribution with exponent `tail`), at the same average (`mean-dwell`).
+
+**Named rules** (the values of `rule`) fill in the weights for you:
+
+- "independent jumps": every turn is a fresh point near the topic.
+
+- "drift": each speaker wanders at random and ignores the other.
+
+- "align": each speaker moves partway toward the other.
+
+- "topic pull": each speaker drifts but is pulled back to the topic.
+
+- "memory (several scales)": each speaker follows its own themes.
+
+- "metastable topics": a pull to a topic that hops after long-tailed waits.
+
+- "custom mix": you set everything.
+
+## More than two speakers
+
+The study, and every experiment reported below, has two speakers. The model can also run a group of 3 to 6: set `n-speakers` (2 by default).
+
+- **Speakers** are lettered A, B, C, and so on. Each one has its own private themes and its own interest ring, as A and B do.
+
+- **The measure** is unchanged: the distance from each turn to the turn just before it, whoever said it. With two speakers that turn is always the partner's.
+
+- **`align`** pulls the speaker toward the turn just before, whoever said it.
+
+- **Who speaks next** is set by `turn-order`. A "fixed round" goes A, B, C, ..., A, B, C, with no random numbers. A "random next speaker" picks anyone but the one who just spoke, each equally likely. That draws one random number per turn, only with three or more speakers.
+
+- **With two speakers**, both orders are plain alternation, and no random number is drawn for the order.
+
+- `paired-measure` (every second distance) is meant for two speakers only. `own-score` works for any speaker, for example:
+
+```
+own-score item 2 speaker-list
+```
+
+### Where this departs from the study
+
+- **The study had two people per conversation.** Its finding, that pinker conversations went with more enjoyment, comes from conversations between two people. Nothing in it says the same holds for groups.
+
+- **The measure is the study's.** The distance between adjacent turns, DFA, and the shuffle null are the same, for any number of speakers.
+
+- **A fixed round adds a short cycle.** With N speakers in a fixed order, the same pair of speakers meets every N turns. That repeats with a period of N turns, which DFA picks up at the smallest box sizes (4 to 16 turns). It shows up in `alpha-short`, so part of the color can be the round itself and not the conversation. A random next speaker has no fixed cycle, but it adds randomness of its own. How either order changes the color has not been measured yet, so compare the two orders before reading the color of a group.
+
+## Assumptions
+
+- **The turn order and the target of `align` are assumptions of this model.** Neither comes from the study.
+
+## What is measured
+
+**DFA, in five steps.** Add up the series (minus its mean) into a running total. Cut that total into boxes of `n` turns. In each box, fit a straight line and measure how far the total strays from it. Average that over all boxes to get `F(n)`. Do it for box sizes from 4 turns up to a quarter of the run, and plot ln F(n) against ln n: the slope is `alpha`.
+
+- `alpha` uses every box size; `alpha-short` uses 4 to 16 turns; `alpha-long` uses 16 turns and up. If the two differ a lot, the line is bent, and a single `alpha` near 1 can be an accident of averaging a bend.
+
+- **The shuffle score.** The same distances in a random order keep their spread but lose their timing. The model shuffles the series `shuffles` times, measures each copy, and reports how many standard deviations the real `alpha` sits above the shuffled ones.
+
+- **The color at each time scale.** The slope can also be read over one doubling of the box size at a time. That gives one color per time scale, and shows where a conversation is pink and where it is not.
+
+![The local DFA slope at each time scale, from 4 to 128 turns, for four rules, seed 5, 512 turns, default settings: drift stays near 1.5 (red); memory (several scales) stays near 1 from about 10 to 40 turns; align falls from 1.4 at 6 turns to about 0.6 at 40; independent jumps falls from about 0.9 toward 0.5. Dashed lines mark white, pink, and red; the pink band is 0.8 to 1.2. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/color-by-time-scale.png)
+
+*Seed 5, 512 turns, default settings: the same reading as the plot "Color at each time scale". The last few points, at 64 turns and more, rest on few boxes and wobble.*
+
+- **The pink test** used in the experiments asks for all three: `alpha` between 0.8 and 1.2, `alpha-short` and `alpha-long` within 0.2 of each other, and a shuffle score above 1.96.
+
+## How to use it
+
+Start at the top left: pick a `rule`, press `setup`, then `go`. The run stops after `turns` turns and measures everything.
+
+Under `rule`, two monitors say in a line each what the chosen rule does (`rule-note`) and what to expect from it (`rule-expect`). They change as soon as you pick another rule.
+
+- **The view** has three panels. Read them left to right: where the turns land, the number each turn adds, and the color of those numbers.
+
+![The three-panel world in the memory (several scales) rule at turn 300: the map of meanings at top left, the signal below it, and the color bar at the right.](file:info/world-memory-seed5.png)
+
+*Rule memory (several scales), `seed` 5, the other settings at their defaults (align 0, topic-pull 0, memory 1), after 300 turns. Rendered by Logos modeling software.*
+
+**The 3D view** (a 3D tab that NetLogo does not have) shows the conversation as it goes, as "Meaning over time": each turn is a ball placed by its two meaning axes, with time rising, colored by its speaker, and a thread joins consecutive turns. Hover a ball to read who spoke, the text (in transcript mode), and the distance the model measured for that turn. It only reads the run, and changes no number.
+
+![The 3D view, Meaning over time, in the memory (several scales) rule, seed 5, at turn 300, showing the last 40 turns: each ball is a turn, placed by the two meaning axes with time rising; orange is A and teal is B; a thread joins consecutive turns. The newest turn is the large ball.](file:info/view-3d-meaning-over-time.png)
+
+*The 3D view, Meaning over time, in the memory (several scales) rule, `seed` 5, at turn 300, showing the last 40 turns: each ball is a turn, placed by the two meaning axes with time rising; orange is A and teal is B; a thread joins consecutive turns. The newest turn is the large ball. Rendered by Logos modeling software.*
+
+<table>
+<tr><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">Panel</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">What you see</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">What it is</th></tr>
+<tr><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;"><b>1. Map of meanings</b> (top left)</td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">speech bubbles, orange for A and teal for B (then violet, yellow, blue, and rose for C to F), fading with age</td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">the last 20 turns, each placed by what it says: close bubbles say similar things. This is not sound, and the map's two directions have no names; only distances count.</td></tr>
+<tr><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;"></td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">a gray flag</td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">the topic, <code>T</code>; it jumps when the topic hops</td></tr>
+<tr><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;"></td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">a ring in each speaker's color, joined to its speaker by a faint line</td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">the speaker's own interests, <code>G</code>: the topic plus its private themes. It shows only when <code>memory</code> is above 0, and it is what makes the memory rule pink.</td></tr>
+<tr><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;"></td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">a white ruler with a label "gap"</td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">from the newest turn to the turn before it (the partner's, with two speakers): the one number the model measures for this turn</td></tr>
+<tr><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;"></td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">a scale bar, bottom left</td><td style="background-color:#e4e8ef; color:#1a1f2b; padding:4px 8px;">the map's scale. It stays fixed and only doubles when the pair no longer fits; the map re-centers in one jump when a speaker nears the edge.</td></tr>
+<tr><td style="background-color:#ececec; color:#1a1a1a; padding:4px 8px;"><b>2. The signal</b> (bottom left)</td><td style="background-color:#ececec; color:#1a1a1a; padding:4px 8px;">one bar per turn, newest on the right</td><td style="background-color:#ececec; color:#1a1a1a; padding:4px 8px;">the series itself: each bar is a ruler's length, colored by who spoke. The newest bar equals the ruler on the map.</td></tr>
+<tr><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;"><b>3. Its color</b> (right)</td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">a bar from white (0.5) through pink (1.0) to brown (1.5), with three arrows</td><td style="background-color:#f7d0de; color:#3d0f22; padding:4px 8px;">this run's <code>alpha</code>, <code>alpha-short</code>, and <code>alpha-long</code>. Two arrows far apart mean a bent DFA line. The arrows appear once the run has 128 turns, and they update every 32 turns.</td></tr>
+</table>
+
+- **Each bubble keeps the numbers of its turn.** In NetLogo, right-click a bubble and choose inspect. The numbers are:
+  - `turn` and `said-by`;
+  - its place, `mx` and `my`;
+  - `gap`, the measured distance;
+  - `to-topic` and `to-interest`, the distances to the topic and to the speaker's interests;
+  - `step`, how far the speaker moved from its own previous turn;
+  - how long each term of the rule was: `pull-partner`, `pull-topic`, `pull-interest`, and `noise-step`.
+
+- **Distance between turns** is the series itself.
+
+- **DFA** shows ln F(n) against ln n, with faint guide lines of slope 0.5, 1 and 1.5. Every 32 turns it updates.
+
+- **Color at each time scale** reads the DFA line one doubling at a time: the slope from 4 to 8 turns, from 5 to 10, and so on up to a quarter of the run, plotted against the time scale (log2: 2 is 4 turns, 7 is 128). The guide lines are white (0.5), pink (1.0), and red (1.5). A pink conversation stays near 1 all the way across; a bent one slides from one color to another. It updates with the DFA plot.
+
+- **Shuffle null** shows the shuffled copies' `alpha` and, in pink, this run's.
+
+- `n-speakers` and `turn-order` set the size of the group and who speaks next (see "More than two speakers"). Leave them at 2 and "fixed round" for the study's case.
+
+- `seed` and `fixed-seed?` make a run repeatable: the same seed gives the same conversation, number for number.
+
+- `source` switches between the simulated speakers and a real conversation from a file (see "Try it on a real conversation").
+
+- `try-known-color` (the button "try it") runs the DFA on a series whose color is known, chosen in `known-color`: white noise, a random walk, or fractional Gaussian noise with `alpha` 0.75. `validate-dfa` (the button "validate DFA") runs the checks below and prints the counts.
+
+- **Control colors.** The sliders, switches, choosers, and input boxes are colored by what they do:
+
+<table>
+<tr><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">Color</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">Controls</th><th style="background-color:#3b3b3b; color:#ffffff; padding:4px 8px;">What they set</th></tr>
+<tr><td style="background-color:#dce6f7; color:#12264d; padding:4px 8px;"><b>Blue</b>: the conversation rule: who pulls on the speaker</td><td style="background-color:#dce6f7; color:#12264d; padding:4px 8px;"><code>rule</code>, <code>align</code>, <code>topic-pull</code>, <code>memory</code></td><td style="background-color:#dce6f7; color:#12264d; padding:4px 8px;">the named <code>rule</code> and the three weights it fills in</td></tr>
+<tr><td style="background-color:#e6dcf5; color:#2d1a4d; padding:4px 8px;"><b>Violet</b>: memory and noise</td><td style="background-color:#e6dcf5; color:#2d1a4d; padding:4px 8px;"><code>scales</code>, <code>theme-size</code>, <code>noise</code></td><td style="background-color:#e6dcf5; color:#2d1a4d; padding:4px 8px;">the speakers' private themes and the random step</td></tr>
+<tr><td style="background-color:#e2f3c6; color:#2a3d0a; padding:4px 8px;"><b>Lime</b>: the topic</td><td style="background-color:#e2f3c6; color:#2a3d0a; padding:4px 8px;"><code>topic-mode</code>, <code>mean-dwell</code>, <code>tail</code>, <code>jump-size</code></td><td style="background-color:#e2f3c6; color:#2a3d0a; padding:4px 8px;">whether and how the conversation changes subject</td></tr>
+<tr><td style="background-color:#cdf0f5; color:#0b3a42; padding:4px 8px;"><b>Cyan</b>: who speaks</td><td style="background-color:#cdf0f5; color:#0b3a42; padding:4px 8px;"><code>n-speakers</code>, <code>turn-order</code></td><td style="background-color:#cdf0f5; color:#0b3a42; padding:4px 8px;">how many speakers there are and who speaks next</td></tr>
+<tr><td style="background-color:#fbe0c4; color:#4d2a05; padding:4px 8px;"><b>Orange</b>: a real conversation from a file</td><td style="background-color:#fbe0c4; color:#4d2a05; padding:4px 8px;"><code>source</code>, <code>transcript-file</code>, <code>distance-from</code>, <code>embeddings-file</code></td><td style="background-color:#fbe0c4; color:#4d2a05; padding:4px 8px;">the transcript file and how turns are compared</td></tr>
+<tr><td style="background-color:#e4e4e4; color:#222222; padding:4px 8px;"><b>Gray</b>: how the run is measured and shown</td><td style="background-color:#e4e4e4; color:#222222; padding:4px 8px;"><code>turns</code>, <code>shuffles</code>, <code>seed</code>, <code>fixed-seed?</code>, <code>known-color</code>, <code>animate?</code></td><td style="background-color:#e4e4e4; color:#222222; padding:4px 8px;">run length, shuffle count, seed, the known-color check, animation</td></tr>
+</table>
+
+## Things to notice
+
+![Two speakers, A (orange) and B (teal), in the memory rule over 512 turns, seed 5. Left: the last 40 turns, with the distance being measured as a black line. Right: the DFA of the turns so far, with guide slopes for white, pink, and red. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/conversation.gif)
+
+*The memory rule, seed 5. The dots near the pink guide line mean pink noise.*
+
+![DFA of three rules, seed 5, 512 turns: independent jumps (gray, alpha 0.65), memory with several scales (pink, alpha 0.96) and drift (red, alpha 1.51). Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/three-colors.png)
+
+*Three rules, three slopes. Steeper means redder.*
+
+- **White, pink, red.** "independent jumps" gives the flattest line, "drift" the steepest, and "memory (several scales)" sits between them, near 1.
+
+- **One time scale bends the line.** With the "align" rule the speakers stick together, so at short scales the distance drifts (steep), and at long scales it keeps returning (flat). A single number can land near 1 just by averaging the bend.
+
+![DFA of the align rule, seed 5: a steep fit at short box sizes (alpha-short) and a flatter fit at long ones (alpha-long). Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/one-time-scale.png)
+
+*The "align" rule (`align` 0.2), seed 5: two slopes, not one.*
+
+- **Order matters.** Shuffle the same distances and the color drains out. The pink bar is the real conversation; the gray ones are its shuffles.
+
+![Histogram of alpha for 200 shuffled copies of the memory rule's series, seed 5, with the real alpha marked far to the right. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/shuffle-null.png)
+
+*The memory rule against 200 shuffles of itself.*
+
+## What was found
+
+Every experiment had its question and its pass marks written down before it ran: 20 seeds for each setting, 512 turns. A setting counts as **pink** when at least 16 of 20 seeds pass the pink test, **not pink** when 4 or fewer do, and **mixed** in between. The full counts are in the research notes that come with the model.
+
+![Each dot is one conversation of the experiments, 512 turns: its slope at short time scales (4 to 16 turns) against its slope at long ones (16 to 128 turns). Stars mark white, pink, and red. Dots near the diagonal have a straight DFA line; the pink square holds conversations pink at both ends. Six settings, 20 seeds each: independent jumps, drift, align 0.2, memory with 4 scales, a mix of memory 0.7, align 0.3, and noise 0.75, and hopping topics with tail 1.5. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/where-conversations-sit.png)
+
+*Where the experiments' conversations sit, short time scales across, long ones up. The legend gives how many of each setting's 20 seeds pass the pink test, which also asks for the shuffle score.*
+
+### A white baseline that is not quite white
+
+"drift" came out red, as expected: `alpha` between 1.3 and 1.7 in **20 of 20** seeds (median 1.50).
+
+"independent jumps" did **not** come out white. Its `alpha` was between 0.4 and 0.6 in only **9 of 20** seeds (median 0.61), and its shuffle score stayed under 1.96 in only 9 of 20. That test failed, and it stays failed.
+
+The reason is in the measure, not the speakers. Each turn is the end of one distance and the start of the next, so neighboring distances share a point. That adds **short-range correlation by construction**: `alpha-short` is 0.73, while `alpha-long` is 0.54, close to white. The paper's measure (the distance between adjacent turns) has the same overlap, so a "white" baseline measured that way would carry the same bias.
+
+A **secondary measure**, added after this result and written down before it ran, keeps every second distance (B's reply to A, then the next reply), so each turn is used once. On it, "independent jumps" is white in **19 of 20** seeds (median 0.51) and "drift" red in 19 of 20. The secondary measure's shuffle score for "independent jumps" passed 16 of 20, short of the 18 asked.
+
+### One time scale is not enough
+
+`align` and `topic-pull`, alone or together, at four strengths each: **none of the 12 settings is pink**, as predicted. Many land near `alpha` 1, but the line is bent. For `align` 0.1, `alpha-short` is 1.25 and `alpha-long` 0.83.
+
+### Several time scales: pink, but only with a partner
+
+The memory rule **builds 1/f in on purpose**: each speaker's themes drift at time scales spread evenly from 2 to 128 turns, and such a sum is a known recipe for pink noise. So pink from it is not a discovery. The question is what survives once the speakers' own 1/f is turned into a distance between two people.
+
+![Left: alpha for 1 to 5 time scales. Right: alpha as turn noise grows. Pink dots pass the pink test. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/scales-and-noise.png)
+
+*Memory alone, 20 seeds per column. Pink dots pass the pink test.*
+
+- With **one** time scale it is never pink (0 of 20).
+
+- With **3, 4, or 5** scales `alpha` sits in the pink band in every seed, but the line is still bent by the short-range overlap: **mixed** (9, 7 and 11 of 20). On the secondary measure, 4 scales are pink (17 of 20).
+
+- **Turn noise** helps here, oddly: with `noise` as large as `theme-size` the memory rule passes 16 of 20, because the noise whitens exactly the short scales the overlap had steepened.
+
+- **Mixes:** of 22 mixes of memory, alignment, and topic pull, **6 are pink**, and every one of them includes `align` (0.3, or 0.15 with some topic pull and noise). Memory without a partner is never pink. Pulling toward the partner straightens the line.
+
+### Topics that hop: not pinker (a negative result)
+
+This is the one route where pink is **not** put in by hand. The topic hops after waits that are either even (equally likely any turn) or long-tailed (mostly short, a few very long), with the same average of 20 turns. Long-tailed waits are a known source of 1/f in other systems, so the prediction was that they would make the conversation pinker.
+
+**They did not.** With `tail` 1.5, `alpha` beat even timing by more than 0.1 in **0 of 20** seeds (the median difference was -0.02). No setting passed the pink test: even timing 3 of 20, `tail` 1.2 7 of 20, `tail` 1.5 5 of 20, `tail` 1.8 2 of 20.
+
+![Left: alpha-short (red) and alpha-long (gray) for each seed, for even waits and for long-tailed waits with tails 1.2, 1.5 and 1.8. Right: the DFA of one run with tail 1.5, steep at short box sizes and flatter at long ones. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/metastable-topics.png)
+
+*Hopping topics, 20 seeds per setting: the same bend whatever the waits.*
+
+What the runs do show is a **bent curve**: about **1.0 at short scales and 0.7 at long ones**, in every setting. The order of turns clearly matters (shuffle scores near 7), but the structure is not scale-free.
+
+One possible reason, **not tested**: the distance between the speakers only feels a topic change for the few turns they take to settle around the new topic, so the long-tailed timing of the changes is mostly lost.
+
+### The pair, not the speakers
+
+In all 7 pink settings, the pair's shuffle score beat **both** speakers' own scores in **20 of 20** seeds (medians: the pair 8.6 to 11.0, each speaker under 1). The paper found something like this in real conversations. Here part of it is built in: a speaker's own steps are differences of its own position, which whitens slow movement.
+
+## Is the measure right?
+
+Before any experiment, the DFA was checked on series whose color is known, made inside the model with seeds 101 to 120, with pass marks written down first.
+
+![alpha for 20 seeds each of white noise, fractional Gaussian noise with H = 0.75, and a random walk, each inside its shaded pass band. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/validation.png)
+
+*The DFA on series of known color, seeds 101 to 120, 512 values.*
+
+- **White noise:** `alpha` between 0.40 and 0.60 in **20 of 20** seeds (19 needed); mean 0.52.
+
+- **Fractional Gaussian noise** with Hurst exponent 0.75 (a middle color): between 0.65 and 0.85 in **20 of 20** (19 needed); mean 0.76.
+
+- **Random walk:** between 1.35 and 1.65 in **20 of 20** (19 needed); mean 1.49.
+
+- **Shuffle score of white noise:** between -1.96 and 1.96 in **20 of 20** (18 needed).
+
+- At **320 values**, the paper's average conversation length: white 19 of 20 and random walk 19 of 20 (18 needed).
+
+## Try it on a real conversation
+
+The same measure works on any conversation you have as text. **Your transcript is read only on your computer**: the model opens the file and nothing is sent anywhere.
+
+- Set `source` to `transcript`.
+
+- Put the file's path in `transcript-file`, or press the button "choose a file". A sample is already there: `data/sample-euthyphro.csv`.
+
+- Press `setup`, then `go`. The turns play into the plots one by one, and the measure runs at the end, as for the simulated speakers.
+
+- **Speakers are found for you.** Every name in the `speaker` column is a speaker, in the order they first speak, however many there are. Each gets its own color, the same colors as the simulated speakers (orange, teal, violet, yellow, blue, rose, then round again), with its name always shown. `n-speakers` does not apply here: the transcript decides.
+
+- **In the view**, each turn is a bubble on a **meaning map made from the text**, colored by its speaker, newest named, older ones fading. The places are a flattened picture of the word counts: the model takes the 60 words found in the most turns (a cap that keeps the work small), gives each turn its counts of those words over its length, and lays the turns out along the two directions in which they differ most (principal axes, found the same way every time). Close bubbles share words.
+
+  The **topic** flag is the center of the last 10 turns, and each speaker's dashed **ring** is the center of that speaker's last 5 turns; both come from the text, not from a rule. The ruler joins the newest turn to the turn before, and its number is the **measured** gap (word overlap, or your embeddings), never the distance on the map: flattening thousands of word counts onto two directions keeps only part of the picture, and the note under the map says how much. The map is drawing only; it changes no number. The signal strip colors each bar by who spoke, and the color bar works as for the simulated speakers.
+
+- **A second sample**, `data/sample-three-friends.csv`, is an invented talk of 210 turns among three friends who wander between a garden, a bike trip, a supper, and a street fair, and come back to each. On the map you can watch the topic move from one cluster of bubbles to the next.
+
+**The transcript file** is a CSV (comma-separated) text file with a header row. Each row is one turn, in order:
+
+```
+speaker,text
+Ann,"Did you see the game last night?"
+Bo,"No, I was working. Was it good?"
+```
+
+- An optional first column `turn` is allowed (header `turn,speaker,text`).
+
+- **Put the text in double quotes when it has commas in it.** A double quote inside quoted text is written twice (`""`). This row is one turn:
+
+```
+Bo,"No, I was working."
+```
+
+Without the quotes, this row is read as just "No": the text stops at the second comma and the rest is dropped without a message.
+
+```
+Bo,No, I was working.
+```
+
+- A row with only a speaker and no text cell is skipped and counted.
+
+- A turn with no words in it (empty, or only punctuation) is **skipped and counted** (`skipped-turns`).
+
+- A cell that looks like a number or `true` or `false` is read as one and turned back into text, so `3.50` would become `3.5`.
+
+**How two turns are compared** (the setting `distance-from`):
+
+- **"word overlap".** Each turn becomes a count of its words. A word is a run of letters A to Z and apostrophes; capitals count as lower case; everything else (digits, punctuation, accented letters) separates words. There is no list of words to ignore, so "the" and "and" count like any other. The distance is 1 minus the cosine similarity of the two counts: 0 when two turns use the same words in the same proportions, 1 when they share none. **This is much cruder than the paper's space of meanings**: "car" and "automobile" share nothing here, and "bank" is one word whatever it means.
+
+- **"my embeddings".** For meaning, make an embedding of each turn yourself (with any sentence-embedding tool) and give it in `embeddings-file`: a CSV with a header row and one row per transcript turn, in the same order, skipped turns included. Columns: `turn,v1,v2,...`. The distance is the **cosine distance**, 1 minus the cosine similarity, as the paper used. If the number of rows doesn't match the transcript, the model stops and says so.
+
+**What you get:** the same `alpha`, `alpha-short`, `alpha-long`, shuffle score, and plots, for the series of distances from each turn to the turn before it, whoever spoke. Each of the first two speakers' own series (each of their turns against their own previous turn) is measured too, by the reporter `own-score`; type these in the Command Center:
+
+```
+own-score speaker-a
+own-score speaker-b
+```
+
+**Converting your own transcript.** Transcripts come in many shapes, so two helpers come with the model (the files are in its `tools/` folder):
+
+- `convert_transcript.py` is a small Python program (standard library only) that converts plain "Speaker: text" lines, WebVTT or SRT subtitles with speaker labels, and CSV or TSV files with a speaker column and a text column. It quotes every text for you and says plainly what it cannot read. Run it as:
+
+```
+python -I tools/convert_transcript.py my-talk.vtt
+```
+
+- `transcript-to-model-format.prompt.md` is a prompt you can give a language model, with the format spelled out and an example.
+
+⚠️ **Always check a converted transcript against the original.** Language models make mistakes: they can change a word, drop or merge a turn, invent text or give a turn to the wrong speaker. A converter program can also split turns where you would not. Read the converted file beside the original before you trust any number from it.
+
+**The sample: Plato's Euthyphro.** Socrates and Euthyphro, in Benjamin Jowett's translation, 232 speeches (116 each), none skipped. It is a written dialogue, not a recorded one, so read it as an illustration. With word overlap, seed 1 and 1,000 shuffles:
+
+- `alpha` **0.68**; `alpha-short` 0.86, `alpha-long` 0.51; shuffle score **2.46**.
+
+- Euthyphro's own series (115 distances): `alpha` 0.49, shuffle score -0.68. Socrates's: `alpha` 0.64, shuffle score 1.10.
+
+- The steep short end is partly the **overlap** described under "What was found": every turn sits in two neighboring distances. Beyond that, the order of the dialogue's turns carries a little structure that shuffling removes, and the pair's series carries more than either speaker's.
+
+## Things to try
+
+- Start with "drift", then "align". Watch the DFA line bend as the speakers start to stick together.
+
+- In "memory (several scales)", lower `scales` to 1. Does the line stay straight?
+
+- Turn `noise` up slowly in the memory rule. At what point does pink give way to white?
+
+- In "metastable topics", move `tail` from 1.2 to 1.9, and compare with `topic-mode` "hops, even timing".
+
+- Mix: a little `align` with `memory` (rule "custom mix"). Does talking to each other make the conversation pinker or whiter?
+
+- Set `turns` to 320, the average length of the paper's conversations, and see how much `alpha` varies from seed to seed.
+
+## Extending the model
+
+<sup>*This model has several ways of being extended: a speaker of your own, more dimensions, a turn-taking rule, and the measure on its own. The code is in `src/code.nls` and the measure in `dfa.nls`.*</sup>
+
+- **A different speaker.** Where a speaker goes next is decided in one reporter, `next-turn-position`. Replace it (for example with one that asks a language model for the next turn and places it in the space) and every measure, plot and experiment still works.
+
+- **More dimensions.** Everything measured is a distance, so the space could have 8 or 64 dimensions; only the view needs two.
+
+- **Turn-taking of its own.** `turn-order` offers a fixed round or a random next speaker. A model of who speaks next would be a different model, with its own experiments: people choosing themselves, or being addressed by name.
+
+- **The measure by itself.** The DFA and the shuffle null live in their own file, `dfa.nls`, and take any list of numbers. Include it in another model to read the color of any series.
+
+## NetLogo features
+
+- `__includes` brings in `dfa.nls`, which uses no global of this model, and `transcript.nls`, the transcript mode.
+
+- The bundled `csv` extension reads the transcript (`csv:from-file`), and `user-file` asks for a file.
+
+- `with-local-randomness` keeps the drawing and the shuffle null from touching the model's random numbers, so they change no result. The null also uses `random-seed` inside it, so its shuffles depend only on the run's seed.
+
+- Every sum in the DFA is an explicit loop in a fixed order, never `sum` or `mean`, so each sum is always added in the same order.
+
+## How to cite
+
+Tuoti, T. (2026). *Conversation noise* (version 1.0.0) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
+
+Please also cite the study that inspired it:
+
+O'Nell, K. C., Sanchez, K. L., and Finn, E. S. (2026). Pink noise in dyads' semantic similarity trajectories predicts conversation enjoyment. *Science Advances* 12, eaeb2684. doi:10.1126/sciadv.aeb2684
+
+## Credits and references
+
+**Sources for the model**
+
+- O'Nell, K. C., Sanchez, K. L., and Finn, E. S. (2026). Pink noise in dyads' semantic similarity trajectories predicts conversation enjoyment. *Science Advances* 12, eaeb2684. doi:10.1126/sciadv.aeb2684 (CC BY 4.0). The inspiration and the measure.
+
+- Johnson, J. B. (1925). The Schottky effect in low frequency circuits. *Physical Review* 26, 71-85. doi:10.1103/PhysRev.26.71 The first report of 1/f ("flicker") noise.
+
+- Voss, R. F., and Clarke, J. (1975). "1/f noise" in music and speech. *Nature* 258, 317-318. doi:10.1038/258317a0
+
+- Peng, C.-K., et al. (1994). Mosaic organization of DNA nucleotides. *Physical Review E* 49, 1685. doi:10.1103/PhysRevE.49.1685 The origin of DFA.
+
+- Hausdorff, J. M., and Peng, C.-K. (1996). Multiscaled randomness: a possible source of 1/f noise in biology. *Physical Review E* 54, 2154. doi:10.1103/PhysRevE.54.2154 Several time scales summed give 1/f.
+
+- Hosking, J. R. M. (1984). Modeling persistence in hydrological time series using fractional differencing. *Water Resources Research* 20, 1898. doi:10.1029/WR020i012p01898 The method for the known-color test series.
+
+- Lowen, S. B., and Teich, M. C. (2005). *Fractal-Based Point Processes*. Wiley. Long-tailed waiting times and 1/f.
+
+**Data**
+
+- Plato, *Euthyphro*, translated by Benjamin Jowett. Project Gutenberg EBook #1642, https://www.gutenberg.org/ebooks/1642. Public domain in the United States. The sample transcript, `data/sample-euthyphro.csv`; its source, processing and license are in `data/sample-euthyphro.dictionary.toml`.
+
+**Software**
+
+- Wilensky, U. (1999). NetLogo. Center for Connected Learning and Computer-Based Modeling, Northwestern University. https://ccl.northwestern.edu/netlogo/ (version 7.0.4).
+
+- Logos modeling software, for the pictures marked as rendered by it: https://github.com/well-noted/Logos
+
+## Copyright and license
+
+Copyright 2026 Thomas Tuoti.
+
+This model is free software under the GNU General Public License, version 3 or (at your option) any later version. The sample transcript from Plato is in the public domain in the United States; `data/sample-three-friends.csv` was written for this model (by `tools/make_sample_three.py`) and is under the model's license.
+]]></info>
+  <turtleShapes>
+    <shape name="default" rotatable="true" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="150" y="5"></point><point x="40" y="250"></point><point x="150" y="205"></point><point x="260" y="250"></point>
+      </polygon>
+    </shape>
+    <shape name="circle" rotatable="false" editableColorIndex="0">
+      <circle x="0" y="0" marked="true" color="-1920102913" diameter="300" filled="true"></circle>
+    </shape>
+    <shape name="dot" rotatable="false" editableColorIndex="0">
+      <circle x="90" y="90" marked="true" color="-1920102913" diameter="120" filled="true"></circle>
+    </shape>
+    <shape name="bubble" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="40" y="5"></point><point x="260" y="5"></point><point x="285" y="30"></point><point x="285" y="90"></point>
+        <point x="260" y="115"></point><point x="175" y="115"></point><point x="150" y="150"></point><point x="132" y="115"></point>
+        <point x="40" y="115"></point><point x="15" y="90"></point><point x="15" y="30"></point>
+      </polygon>
+    </shape>
+    <shape name="flag" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="142" y="15"></point><point x="158" y="15"></point><point x="158" y="150"></point><point x="142" y="150"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="158" y="15"></point><point x="270" y="45"></point><point x="158" y="75"></point>
+      </polygon>
+    </shape>
+    <shape name="ring" rotatable="false" editableColorIndex="0">
+      <circle x="30" y="30" marked="true" color="-1920102913" diameter="240" filled="false"></circle>
+      <circle x="45" y="45" marked="true" color="-1920102913" diameter="210" filled="false"></circle>
+    </shape>
+    <shape name="blank" rotatable="false" editableColorIndex="0">
+    </shape>
+    <shape name="x" rotatable="false" editableColorIndex="0">
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="270" y="75"></point><point x="225" y="30"></point><point x="30" y="225"></point><point x="75" y="270"></point>
+      </polygon>
+      <polygon color="-1920102913" filled="true" marked="true">
+        <point x="30" y="75"></point><point x="75" y="30"></point><point x="270" y="225"></point><point x="225" y="270"></point>
+      </polygon>
+    </shape>
+  </turtleShapes>
+  <linkShapes>
+    <shape name="default" curviness="0.0">
+      <lines>
+        <line x="0.0" visible="true">
+          <dash value="1.0"></dash>
+          <dash value="0.0"></dash>
+        </line>
+      </lines>
+      <indicator>
+        <shape name="link direction" rotatable="true" editableColorIndex="0">
+          <line endX="90" startY="150" marked="true" color="-1920102913" endY="180" startX="150"></line>
+        </shape>
+      </indicator>
+    </shape>
+  </linkShapes>
+  <experiments>
+    <experiment name="E1-baselines" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="200"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"independent jumps"'></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"drift"'></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="E1-secondary" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>paired-measure</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"independent jumps"'></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"drift"'></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="E2-one-time-scale" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>paired-measure</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.05"></value><value value="0.1"></value><value value="0.2"></value><value value="0.4"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.05"></value><value value="0.1"></value><value value="0.2"></value><value value="0.4"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.05"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.05"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.1"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.1"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.2"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.2"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.4"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.4"></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="E3a-how-many-scales" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>own-score speaker-a</metric>
+        <metric>own-score speaker-b</metric>
+        <metric>paired-measure</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="1"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="scales"><value value="1"></value><value value="2"></value><value value="3"></value><value value="4"></value><value value="5"></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="E3b-turn-noise" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>own-score speaker-a</metric>
+        <metric>own-score speaker-b</metric>
+        <metric>paired-measure</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="1"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0"></value><value value="0.75"></value><value value="1.5"></value><value value="3"></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="E3c-mixes" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>own-score speaker-a</metric>
+        <metric>own-score speaker-b</metric>
+        <metric>paired-measure</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.3"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.3"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.3"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.5"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.3"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0.15"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.3"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="0.75"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0.7"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.3"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="noise"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="E4-metastable-topics" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>own-score speaker-a</metric>
+        <metric>own-score speaker-b</metric>
+        <metric>paired-measure</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0.3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="topic-mode"><value value='"hops, even timing"'></value></enumeratedValueSet>
+          <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="20"></steppedValueSet>
+          <enumeratedValueSet variable="topic-mode"><value value='"hops, long tails"'></value></enumeratedValueSet>
+          <enumeratedValueSet variable="tail"><value value="1.2"></value><value value="1.5"></value><value value="1.8"></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+    <experiment name="validation" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>tick</go>
+      <metrics>
+        <metric>validation-alphas "white" 512</metric>
+        <metric>validation-alphas "walk" 512</metric>
+        <metric>validation-alphas "fgn75" 512</metric>
+        <metric>validation-white-scores 512 200</metric>
+        <metric>validation-alphas "white" 320</metric>
+        <metric>validation-alphas "walk" 320</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="seed"><value value="42"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="determinism" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>series</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="turns"><value value="512"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="50"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <enumeratedValueSet variable="seed"><value value="42"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"independent jumps"'></value><value value='"drift"'></value><value value='"align"'></value><value value='"topic pull"'></value><value value='"memory (several scales)"'></value><value value='"metastable topics"'></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
+    </experiment>
+  </experiments>
+</model>
