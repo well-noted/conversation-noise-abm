@@ -1423,6 +1423,20 @@ Before any experiment, the DFA was checked on series whose color is known, made 
 
 - At **320 values**, the paper's average conversation length: white 19 of 20 and random walk 19 of 20 (18 needed).
 
+**At other lengths.** The experiments above run 512 turns, and real conversations are often shorter (the study's mean is 320), so two more experiments ask how far the measure and the verdicts can be trusted at other lengths. The notebook (section 12) has the full tables.
+
+![Left: alpha of white noise, fractional Gaussian noise, and a random walk at 64 to 1024 values, with the mean and the range holding 95% of 100 series. Right: how many of 40 seeds pass the pink test for five rules at 128 to 1024 turns. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/length-sweep.png)
+
+*Left: series of known color, 100 seeds each. Right: five rules, 40 seeds each.*
+
+- **The measure reads a little off, and wider on short series.** For white noise, `alpha` reads high by 0.09 at 64 values, 0.04 at 320, and 0.03 at 512; for a random walk it reads low by 0.04, 0.02, and 0.02. At 320 values 95% of white-noise series land between 0.44 and 0.61; at 64 values, between 0.37 and 0.80.
+
+- **The baselines hold at every length.** "Independent jumps" stays near 0.6 (not white) and "drift" near 1.5 from 128 to 1,024 turns, so the result for independent jumps is not an artifact of 512 turns.
+
+- **The memory rule with 4 scales is pink in about half the seeds from 256 turns up:** 19, 20, and 18 of 40 at 256, 320, and 512 turns, and 15 of 40 at 1,024. Its median `alpha` falls from 1.09 at 128 turns to 0.97 at 1,024.
+
+- **Short runs can mislead.** At 128 turns the memory rule with one scale and `align` 0.2 pass the pink test in 7 and 14 of 40 seeds; at 512 turns they pass in 0 and 1. A short series lifts `alpha` toward the pink band while the gap between `alpha-short` and `alpha-long` stays near 0.4, and the straight-line part of the pink test is what rejects them at longer lengths. Do not read a verdict from conversations of 128 turns or fewer.
+
 ## Try it on a real conversation
 
 The same measure works on any conversation you have as text. **Your transcript is read only on your computer**: the model opens the file and nothing is sent anywhere.
@@ -1540,7 +1554,7 @@ python -I tools/convert_transcript.py my-talk.vtt
 
 ## How to cite
 
-Tuoti, T. (2026). *Conversation noise* (version 1.0.0) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
+Tuoti, T. (2026). *Conversation noise* (version 1.0.1) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
 
 Please also cite the study that inspired it:
 
@@ -2092,6 +2106,102 @@ This model is free software under the GNU General Public License, version 3 or (
         <enumeratedValueSet variable="seed"><value value="42"></value></enumeratedValueSet>
         <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
       </constants>
+    </experiment>
+    <experiment name="L1-length-validation" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>tick</go>
+      <metrics>
+        <metric>map [ s -&gt; dfa-alpha validation-series "white" s 64 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "white" s 128 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "white" s 256 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "white" s 320 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "white" s 512 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "white" s 1024 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "fgn75" s 64 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "fgn75" s 128 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "fgn75" s 256 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "fgn75" s 320 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "fgn75" s 512 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "fgn75" s 1024 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "walk" s 64 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "walk" s 128 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "walk" s 256 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "walk" s 320 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "walk" s 512 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>map [ s -&gt; dfa-alpha validation-series "walk" s 1024 ] n-values 100 [ i -&gt; 101 + i ]</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="seed"><value value="42"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+      </constants>
+    </experiment>
+    <experiment name="L2-length-rules" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
+      <setup>setup</setup>
+      <go>run-conversation</go>
+      <metrics>
+        <metric>alpha</metric>
+        <metric>alpha-short</metric>
+        <metric>alpha-long</metric>
+        <metric>shuffle-score</metric>
+        <metric>probe</metric>
+      </metrics>
+      <constants>
+        <enumeratedValueSet variable="source"><value value='"simulated speakers"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="fixed-seed?"><value value="true"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="animate?"><value value="false"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="shuffles"><value value="100"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="noise"><value value="1"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="theme-size"><value value="3"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-pull"><value value="0"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="topic-mode"><value value='"fixed"'></value></enumeratedValueSet>
+        <enumeratedValueSet variable="mean-dwell"><value value="20"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="tail"><value value="1.5"></value></enumeratedValueSet>
+        <enumeratedValueSet variable="jump-size"><value value="10"></value></enumeratedValueSet>
+      </constants>
+      <subExperiments>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="40"></steppedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"independent jumps"'></value></enumeratedValueSet>
+          <enumeratedValueSet variable="turns"><value value="128"></value><value value="256"></value><value value="320"></value><value value="512"></value><value value="1024"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="40"></steppedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"drift"'></value></enumeratedValueSet>
+          <enumeratedValueSet variable="turns"><value value="128"></value><value value="256"></value><value value="320"></value><value value="512"></value><value value="1024"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="40"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="1"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="turns"><value value="128"></value><value value="256"></value><value value="320"></value><value value="512"></value><value value="1024"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="40"></steppedValueSet>
+          <enumeratedValueSet variable="memory"><value value="1"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="scales"><value value="1"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="turns"><value value="128"></value><value value="256"></value><value value="320"></value><value value="512"></value><value value="1024"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="align"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+        </subExperiment>
+        <subExperiment>
+          <steppedValueSet variable="seed" first="1" step="1" last="40"></steppedValueSet>
+          <enumeratedValueSet variable="align"><value value="0.2"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="turns"><value value="128"></value><value value="256"></value><value value="320"></value><value value="512"></value><value value="1024"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="memory"><value value="0"></value></enumeratedValueSet>
+          <enumeratedValueSet variable="rule"><value value='"custom mix"'></value></enumeratedValueSet>
+          <enumeratedValueSet variable="scales"><value value="4"></value></enumeratedValueSet>
+        </subExperiment>
+      </subExperiments>
     </experiment>
     <experiment name="determinism" repetitions="1" sequentialRunOrder="true" runMetricsEveryStep="false" timeLimit="1">
       <setup>setup</setup>

@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this model, please cite it as below."
 type: software
 title: "Conversation noise"
-version: "1.0.0"
+version: "1.0.1"
 authors:
   - family-names: "Tuoti"
     given-names: "Thomas"

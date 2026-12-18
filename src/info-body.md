@@ -299,6 +299,20 @@ Before any experiment, the DFA was checked on series whose color is known, made 
 
 - At **320 values**, the paper's average conversation length: white 19 of 20 and random walk 19 of 20 (18 needed).
 
+**At other lengths.** The experiments above run 512 turns, and real conversations are often shorter (the study's mean is 320), so two more experiments ask how far the measure and the verdicts can be trusted at other lengths. The notebook (section 12) has the full tables.
+
+![Left: alpha of white noise, fractional Gaussian noise, and a random walk at 64 to 1024 values, with the mean and the range holding 95% of 100 series. Right: how many of 40 seeds pass the pink test for five rules at 128 to 1024 turns. Drawn with matplotlib from runs of the model in NetLogo 7.0.4.](file:info/length-sweep.png)
+
+*Left: series of known color, 100 seeds each. Right: five rules, 40 seeds each.*
+
+- **The measure reads a little off, and wider on short series.** For white noise, `alpha` reads high by 0.09 at 64 values, 0.04 at 320, and 0.03 at 512; for a random walk it reads low by 0.04, 0.02, and 0.02. At 320 values 95% of white-noise series land between 0.44 and 0.61; at 64 values, between 0.37 and 0.80.
+
+- **The baselines hold at every length.** "Independent jumps" stays near 0.6 (not white) and "drift" near 1.5 from 128 to 1,024 turns, so the result for independent jumps is not an artifact of 512 turns.
+
+- **The memory rule with 4 scales is pink in about half the seeds from 256 turns up:** 19, 20, and 18 of 40 at 256, 320, and 512 turns, and 15 of 40 at 1,024. Its median `alpha` falls from 1.09 at 128 turns to 0.97 at 1,024.
+
+- **Short runs can mislead.** At 128 turns the memory rule with one scale and `align` 0.2 pass the pink test in 7 and 14 of 40 seeds; at 512 turns they pass in 0 and 1. A short series lifts `alpha` toward the pink band while the gap between `alpha-short` and `alpha-long` stays near 0.4, and the straight-line part of the pink test is what rejects them at longer lengths. Do not read a verdict from conversations of 128 turns or fewer.
+
 - An independent program in plain Python, written from the same description, gives the same `F(n)` as the model for fixed test series.
 
 ## Try it on a real conversation
@@ -416,7 +430,7 @@ python -I tools/convert_transcript.py my-talk.vtt
 
 ## How to cite
 
-Tuoti, T. (2026). *Conversation noise* (version 1.0.0) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
+Tuoti, T. (2026). *Conversation noise* (version 1.0.1) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
 
 Please also cite the study that inspired it:
 

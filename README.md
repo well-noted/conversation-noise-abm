@@ -2,7 +2,7 @@
 
 **Two speakers take turns in a space of meanings, and the model asks which rules of interaction make the series of turn-to-turn distances white, pink, or red noise.**
 
-Version v1.0.0 · GPL v3 or later · Thomas Tuoti
+Version v1.0.1 · GPL v3 or later · Thomas Tuoti
 
 ![Two speakers, A (orange) and B (teal), in the memory rule over 512 turns, seed 5. Left: the last 40 turns, with the distance being measured as a black line. Right: the DFA of the turns so far, with guide slopes for white, pink, and red.](info/conversation.gif)
 
@@ -35,6 +35,8 @@ Each experiment had its question and its pass marks written down before it ran: 
 - Topics that hop after long-tailed waits were predicted to be pinker and were **not**: with `tail` 1.5, `alpha` beat even timing by more than 0.1 in 0 of 20 seeds (a negative result).
 
 - In all 7 pink settings, the pair's shuffle score beat both speakers' own scores in 20 of 20 seeds. Part of that is built in (a speaker's own steps whiten slow movement).
+
+- At other lengths: the measure reads a little high on short series (0.04 for white noise at 320 values), and the verdicts hold from 256 to 1,024 turns, but at 128 turns two rules that are not pink pass the pink test in 7 and 14 of 40 seeds. See the Info ("Is the measure right?") and section 12 of the notebook.
 
 ![Each dot is one conversation of the experiments, 512 turns: its slope at short time scales against its slope at long ones.](info/where-conversations-sit.png)
 
@@ -102,7 +104,7 @@ The model is inspired by O'Nell, K. C., Sanchez, K. L., and Finn, E. S. (2026). 
 ## Cite this model
 
 ```
-Tuoti, T. (2026). Conversation noise (version 1.0.0) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
+Tuoti, T. (2026). Conversation noise (version 1.0.1) [NetLogo model]. GitHub: https://github.com/well-noted/conversation-noise-abm.
 ```
 
 Please also cite the study that inspired it:

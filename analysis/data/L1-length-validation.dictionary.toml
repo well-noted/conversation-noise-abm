@@ -1,0 +1,42 @@
+# Data dictionary for L1-length-validation.csv
+description = "the DFA on series of known color (white noise, fractional Gaussian noise with Hurst 0.75, a random walk) at 64, 128, 256, 320, 512 and 1024 values, 100 seeds each (101 to 200)."
+source = "Headless BehaviorSpace runs of conversation-noise.nlogox in NetLogo 7.0.4 (run 2026-12-18)."
+license = "GPL-3.0-or-later, same as the model (Copyright 2026 Thomas Tuoti)."
+error = "Simulated, so there is no measurement error: the numbers are what the model computed. The spread over seeds is the variation the experiment reports."
+
+[sensitivity]
+class = "public"
+indigenous = false
+
+[file]
+name = "L1-length-validation.csv"
+what = "the DFA on series of known color (white noise, fractional Gaussian noise with Hurst 0.75, a random walk) at 64, 128, 256, 320, 512 and 1024 values, 100 seeds each (101 to 200)."
+made_by = "Copied unchanged from the headless run of the experiment L1-length-validation (analysis/tools/nlrun.py)"
+credit = "No outside data: every conversation is simulated by the model."
+format = "NetLogo BehaviorSpace table, version 2.0: six header lines, then a quoted CSV table whose header row starts with [run number]. List-valued cells are written [a b c]."
+
+[columns]
+"[run number]" = "Run index within the experiment"
+"animate?" = "false: runs without drawing"
+"seed" = "Random seed (1 to 20 for experiments; 1 to 40 in L2-length-rules; 42 in L1-length-validation, which makes its own series from seeds 101 to 200)"
+"fixed-seed?" = "true: the run used the seed in `seed`"
+"[step]" = "Steps run (the model runs its measure at setup)"
+"map [ s -> dfa-alpha validation-series \"white\" s 64 ] n-values 100 [ i -> 101 + i ]" = "Alpha of white noise, 64 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"white\" s 128 ] n-values 100 [ i -> 101 + i ]" = "Alpha of white noise, 128 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"white\" s 256 ] n-values 100 [ i -> 101 + i ]" = "Alpha of white noise, 256 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"white\" s 320 ] n-values 100 [ i -> 101 + i ]" = "Alpha of white noise, 320 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"white\" s 512 ] n-values 100 [ i -> 101 + i ]" = "Alpha of white noise, 512 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"white\" s 1024 ] n-values 100 [ i -> 101 + i ]" = "Alpha of white noise, 1024 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"fgn75\" s 64 ] n-values 100 [ i -> 101 + i ]" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 64 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"fgn75\" s 128 ] n-values 100 [ i -> 101 + i ]" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 128 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"fgn75\" s 256 ] n-values 100 [ i -> 101 + i ]" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 256 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"fgn75\" s 320 ] n-values 100 [ i -> 101 + i ]" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 320 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"fgn75\" s 512 ] n-values 100 [ i -> 101 + i ]" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 512 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"fgn75\" s 1024 ] n-values 100 [ i -> 101 + i ]" = "Alpha of fractional Gaussian noise with Hurst exponent 0.75, 1024 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"walk\" s 64 ] n-values 100 [ i -> 101 + i ]" = "Alpha of a random walk, 64 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"walk\" s 128 ] n-values 100 [ i -> 101 + i ]" = "Alpha of a random walk, 128 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"walk\" s 256 ] n-values 100 [ i -> 101 + i ]" = "Alpha of a random walk, 256 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"walk\" s 320 ] n-values 100 [ i -> 101 + i ]" = "Alpha of a random walk, 320 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"walk\" s 512 ] n-values 100 [ i -> 101 + i ]" = "Alpha of a random walk, 512 values, one entry per seed 101 to 200"
+"map [ s -> dfa-alpha validation-series \"walk\" s 1024 ] n-values 100 [ i -> 101 + i ]" = "Alpha of a random walk, 1024 values, one entry per seed 101 to 200"
+"probe" = "Three draws from the random generator at the end, used to compare engines exactly"

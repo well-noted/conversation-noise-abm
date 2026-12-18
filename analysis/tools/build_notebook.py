@@ -39,6 +39,8 @@ All files are in `data/`, with a data dictionary (`.dictionary.toml`) beside eac
 | `E3a-how-many-scales.csv`, `E3b-turn-noise.csv`, `E3c-mixes.csv` | the memory rule: scales, turn noise, mixes |
 | `E4-metastable-topics.csv` | topics that hop after even or long-tailed waits |
 | `validation.csv` | the measure on series of known color, seeds 101 to 120 |
+| `L1-length-validation.csv` | the measure on series of known color at 64 to 1024 values, 100 seeds each |
+| `L2-length-rules.csv` | five rules at 128 to 1024 turns, 40 seeds each |
 | `media.csv` | one run per rule at seed 5 (the series behind the Info's pictures) |
 | `sample-euthyphro.csv` | one run on the sample transcript |
 
@@ -531,6 +533,78 @@ pd.DataFrame({"value": {"turns read": s["transcript-turns"], "turns skipped": s[
                         "own score, Euthyphro": round(float(s["own-score speaker-a"]), 2), "own score, Socrates": round(float(s["own-score speaker-b"]), 2)}})
 """)
 
+# ---------------------------------------------------------------- 12 length
+md(r"""
+## 12. How stable is alpha at short conversation lengths? (L1 and L2)
+
+**Claim.** The experiments above all run 512 turns. Real conversations are often shorter (the study's mean is 320), and DFA on a short series is biased and noisy. Two further experiments check whether the rule verdicts survive shorter and longer runs. **L1** runs the DFA on series of known color (white noise, fractional Gaussian noise with Hurst 0.75, a random walk) at 64, 128, 256, 320, 512 and 1024 values, 100 seeds each (101 to 200). **L2** runs five rules at 128, 256, 320, 512 and 1024 turns, 40 seeds each (1 to 40); its seeds 1 to 20 at 512 turns are the runs of E1 and E3a.
+""")
+code(r"""
+LENGTHS = [64, 128, 256, 320, 512, 1024]
+TRUE_ALPHA = {"white": 0.5, "fgn75": 0.75, "walk": 1.5}
+L1row = read_table("L1-length-validation")[0]
+l1 = {(k, n): np.array(nums(L1row[f'map [ s -> dfa-alpha validation-series "{k}" s {n} ] n-values 100 [ i -> 101 + i ]']))
+      for k in TRUE_ALPHA for n in LENGTHS}
+lt = pd.DataFrame([{"series": k, "values": n, "true alpha": TRUE_ALPHA[k], "mean": xs.mean(), "bias": xs.mean() - TRUE_ALPHA[k],
+                    "sd": xs.std(ddof=1), "2.5%": np.percentile(xs, 2.5), "97.5%": np.percentile(xs, 97.5)} for (k, n), xs in l1.items()]).round(3)
+lt
+""")
+code(r"""
+fig, axes = plt.subplots(1, 3, figsize=(9.6, 3.2), sharex=True)
+for ax, (k, title, c) in zip(axes, (("white", "white noise", WHITE_C), ("fgn75", "fractional Gaussian noise, H = 0.75", "#7a2fa0"), ("walk", "random walk", BROWN_C))):
+    sub = lt[lt["series"] == k]
+    ax.fill_between(sub["values"], sub["2.5%"], sub["97.5%"], color=c, alpha=0.2, label="95% of series")
+    ax.plot(sub["values"], sub["mean"], "o-", color=c, label="mean")
+    ax.axhline(TRUE_ALPHA[k], color="#333333", ls="--", lw=1, label="true alpha")
+    ax.set_xscale("log", base=2); ax.set_xticks(LENGTHS, [str(n) for n in LENGTHS], fontsize=7)
+    ax.set_title(title, fontsize=9); ax.set_xlabel("values in the series")
+axes[0].set_ylabel("alpha"); axes[0].legend(fontsize=7, loc="upper right")
+fig.tight_layout()
+""")
+md(r"The bias is upward for white noise and fractional Gaussian noise and slightly downward for the walk, and it shrinks as the series grows. The spread shrinks more slowly: at 320 values 95% of white-noise series land within about 0.1 of the mean, and at 64 values within about 0.2.")
+code(r"""
+l2 = table("L2-length-rules")
+def setting(r):
+    if r["rule"] != "custom mix":
+        return r["rule"]
+    return "align 0.2" if r["align"] > 0 else f"memory, {int(r['scales'])} scale" + ("s" if r["scales"] > 1 else "")
+l2["setting"] = l2.apply(setting, axis=1)
+ORDER = ["independent jumps", "drift", "align 0.2", "memory, 1 scale", "memory, 4 scales"]
+TURNS = [128, 256, 320, 512, 1024]
+rows = []
+for s in ORDER:
+    for n in TURNS:
+        g = l2[(l2["setting"] == s) & (l2["turns"] == n)]
+        rows.append({"setting": s, "turns": n, "seeds": len(g), "pink test": int(pink_test(g).sum()),
+                     "alpha in band": int(g["alpha"].between(0.8, 1.2).sum()), "straight line": int(((g["alpha-long"] - g["alpha-short"]).abs() <= 0.2).sum()),
+                     "median alpha": g["alpha"].median(), "2.5%": g["alpha"].quantile(0.025), "97.5%": g["alpha"].quantile(0.975),
+                     "median |short - long|": (g["alpha-long"] - g["alpha-short"]).abs().median()})
+l2t = pd.DataFrame(rows).round(3)
+l2t.pivot(index="setting", columns="turns", values="pink test").loc[ORDER]
+""")
+code(r"""
+l2t
+""")
+code(r"""
+fig, ax = plt.subplots(figsize=(7.2, 3.8))
+cols = {"independent jumps": WHITE_C, "drift": BROWN_C, "align 0.2": "#1f77b4", "memory, 1 scale": "#7a2fa0", "memory, 4 scales": PINK_C}
+for s in ORDER:
+    sub = l2t[l2t["setting"] == s]
+    ax.fill_between(sub["turns"], sub["2.5%"], sub["97.5%"], color=cols[s], alpha=0.15)
+    ax.plot(sub["turns"], sub["median alpha"], "o-", color=cols[s], label=s)
+ax.axhspan(0.8, 1.2, color=PINK_C, alpha=0.08)
+ax.set_xscale("log", base=2); ax.set_xticks(TURNS, [str(n) for n in TURNS]); ax.set_xlabel("turns"); ax.set_ylabel("alpha")
+ax.set_title("Median alpha and the 2.5 to 97.5% range over 40 seeds (pink band shaded)", loc="left", fontsize=9)
+ax.legend(fontsize=7, ncol=2); fig.tight_layout()
+""")
+md(r"""
+Three things follow.
+
+- **The 512-turn verdicts are not finite-sample noise.** At 512 values the bias of the measure is 0.03 or less, and 95% of white-noise series land within about 0.08 of the mean, against a pink band 0.4 wide. Independent jumps stays near 0.6 and drift near 1.5 at every length from 128 to 1024.
+- **"Memory, 4 scales" is pink in about half the seeds from 256 turns up** (18 to 20 of 40 from 256 to 512; 15 of 40 at 1024). Its median alpha falls with length, from 1.09 at 128 turns to 0.97 at 1024.
+- **Short runs can mislead.** At 128 turns the one-scale memory rule and `align` 0.2 pass the pink test in 7 and 14 of 40 seeds; by 512 turns they pass in 0 and 1. Short series lift alpha toward the band while the gap between `alpha-short` and `alpha-long` stays near 0.4, so the straight-line check is what rejects them at longer lengths. A study of 128-turn conversations would not tell these from pink.
+""")
+
 # ---------------------------------------------------------------- check
 md("## Check against the Info")
 code(r"""
@@ -615,6 +689,26 @@ check("Local slope: align at 40 turns", "about 0.6", f"{at_turns('align', 40):.2
 check("Local slope: jumps at 6 turns", "about 0.9", f"{at_turns('independent jumps', 6):.2f}", near(at_turns("independent jumps", 6), 0.9, 0.15))
 check("Local slope: jumps toward 0.5 at long scales", "toward 0.5", f"{at_turns('independent jumps', 40):.2f} at 40 turns", at_turns("independent jumps", 40) < 0.65)
 check("Shuffle null: real alpha above every shuffled copy", "far to the right", f"alpha {float(mem['alpha']):.2f}, shuffled max {nulls.max():.2f}", float(mem["alpha"]) > nulls.max())
+# 12 length
+def lt_at(k, n, col):
+    return float(lt[(lt["series"] == k) & (lt["values"] == n)][col].iloc[0])
+def pk(s, n):
+    return int(l2t[(l2t["setting"] == s) & (l2t["turns"] == n)]["pink test"].iloc[0])
+check("Length: white-noise bias at 320 values", "+0.04", f"{lt_at('white', 320, 'bias'):+.3f}", near(lt_at("white", 320, "bias"), 0.04, 0.01))
+check("Length: bias at 512 values, all three series", "0.03 or less", ", ".join(f"{lt_at(k, 512, 'bias'):+.3f}" for k in TRUE_ALPHA), all(abs(lt_at(k, 512, "bias")) <= 0.03 for k in TRUE_ALPHA))
+check("Length: independent jumps stays near 0.6", "0.56 to 0.63", f"{l2t[l2t['setting'] == 'independent jumps']['median alpha'].min():.2f} to {l2t[l2t['setting'] == 'independent jumps']['median alpha'].max():.2f}",
+      l2t[l2t["setting"] == "independent jumps"]["median alpha"].between(0.56, 0.63).all())
+check("Length: drift stays near 1.5", "1.48 to 1.50", f"{l2t[l2t['setting'] == 'drift']['median alpha'].min():.2f} to {l2t[l2t['setting'] == 'drift']['median alpha'].max():.2f}",
+      l2t[l2t["setting"] == "drift"]["median alpha"].between(1.47, 1.51).all())
+check("Length: memory, 4 scales pink at 256, 320, 512", "18 to 20 of 40", f"{pk('memory, 4 scales', 256)}, {pk('memory, 4 scales', 320)}, {pk('memory, 4 scales', 512)}",
+      all(18 <= pk("memory, 4 scales", n) <= 20 for n in (256, 320, 512)))
+check("Length: memory, 4 scales pink at 1024", "15 of 40", f"{pk('memory, 4 scales', 1024)}", pk("memory, 4 scales", 1024) == 15)
+check("Length: one-scale memory and align 0.2 pass at 128 turns", "7 and 14 of 40", f"{pk('memory, 1 scale', 128)} and {pk('align 0.2', 128)}", pk("memory, 1 scale", 128) == 7 and pk("align 0.2", 128) == 14)
+check("Length: one-scale memory and align 0.2 pass at 512 turns", "0 and 1 of 40", f"{pk('memory, 1 scale', 512)} and {pk('align 0.2', 512)}", pk("memory, 1 scale", 512) == 0 and pk("align 0.2", 512) == 1)
+sub20 = l2[(l2["setting"] == "memory, 4 scales") & (l2["turns"] == 512) & (l2["seed"] <= 20)]
+e3a4 = e3a[e3a["scales"] == 4]
+check("Length: L2 at 512 turns, seeds 1 to 20, equals E3a (4 scales)", "same alpha, seed by seed", f"max difference {float((sub20.sort_values('seed')['alpha'].values - e3a4.sort_values('seed')['alpha'].values).__abs__().max()):.1e}",
+      bool(np.allclose(sub20.sort_values("seed")["alpha"].values, e3a4.sort_values("seed")["alpha"].values, atol=1e-9)))
 res = pd.DataFrame(checks, columns=["Number", "Info says", "Computed", "Result"])
 print(res["Result"].value_counts().to_dict())
 res
